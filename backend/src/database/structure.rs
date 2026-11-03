@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 use crate::auth::AuthState;
 use super::query::connect;
+use super::pg_error::pg_error_response;
 
 // Schemas internos que no se muestran (el _ de LIKE es comodín: se escapa)
 const SYSTEM_SCHEMAS: &str =
@@ -66,11 +67,11 @@ pub async fn get_structure(
 
     let column_rows = match client.query(&columns_sql, &[]).await {
         Ok(r)  => r,
-        Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        Err(e) => return pg_error_response(&e),
     };
     let fk_rows = match client.query(&fks_sql, &[]).await {
         Ok(r)  => r,
-        Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        Err(e) => return pg_error_response(&e),
     };
 
     // Agrupa las columnas por tabla conservando el orden de la consulta

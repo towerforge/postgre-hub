@@ -15,6 +15,7 @@ use crate::auth::AuthState;
 
 use crate::database::tunnels::{materialize_key, ssh_command, Askpass, NULL_DEVICE};
 use crate::database::quote_ident;
+use super::pg_error::{pg_err, pg_error_json, pg_error_response};
 
 fn free_local_port() -> Result<u16, String> {
     std::net::TcpListener::bind("127.0.0.1:0")
@@ -304,20 +305,6 @@ fn build_tls(
     Ok(tokio_postgres_rustls::MakeRustlsConnect::new(config))
 }
 
-// tokio_postgres::Error::to_string() only yields a generic line like
-// "error connecting to server"; the real cause (e.g. "password authentication
-// failed") lives in the source chain.
-fn pg_err(e: tokio_postgres::Error) -> String {
-    let mut msg = e.to_string();
-    let mut src: &dyn std::error::Error = &e;
-    while let Some(cause) = src.source() {
-        msg.push_str(": ");
-        msg.push_str(&cause.to_string());
-        src = cause;
-    }
-    msg
-}
-
 /// Error de una consulta: el mensaje de Postgres con detalle y pista. El
 /// Display de tokio_postgres::Error solo dice "db error".
 fn query_err(e: tokio_postgres::Error) -> String {
@@ -338,6 +325,9 @@ fn query_err(e: tokio_postgres::Error) -> String {
 pub struct PgSession {
     pub client:        tokio_postgres::Client,
     pub query_timeout: i64,
+    /// La conexión guardada está marcada como solo lectura (la sesión ya lleva
+    /// default_transaction_read_only); el diseñador de tablas responde 403 con ella
+    pub read_only:     bool,
 }
 
 pub async fn connect(auth: &AuthState, project_id: &str) -> Result<tokio_postgres::Client, String> {
@@ -455,7 +445,7 @@ pub async fn connect_session(auth: &AuthState, project_id: &str) -> Result<PgSes
             .map_err(pg_err)?;
     }
 
-    Ok(PgSession { client, query_timeout })
+    Ok(PgSession { client, query_timeout, read_only })
 }
 
 async fn dial(
@@ -510,7 +500,11 @@ pub async fn test_connection(
                 let version: String = row.get(0);
                 (StatusCode::OK, Json(json!({ "ok": true, "version": version })))
             }
-            Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))),
+            Err(e) => {
+                let mut body = pg_error_json(&e);
+                body["ok"] = json!(false);
+                (StatusCode::BAD_REQUEST, Json(body))
+            }
         },
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))),
     }
@@ -555,7 +549,7 @@ pub async fn list_tables(
             })).collect();
             (StatusCode::OK, Json(json!({ "tables": tables })))
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        Err(e) => pg_error_response(&e),
     }
 }
 
@@ -585,7 +579,7 @@ pub async fn get_table_data(
     let count_sql = format!("SELECT COUNT(*) FROM {qualified}");
     let total: i64 = match client.query_one(&count_sql, &[]).await {
         Ok(row) => row.get(0),
-        Err(e)  => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        Err(e)  => return pg_error_response(&e),
     };
 
     let sql = format!(
@@ -600,7 +594,7 @@ pub async fn get_table_data(
             }).collect();
             (StatusCode::OK, Json(json!({ "data": data, "total": total, "limit": limit, "offset": offset })))
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        Err(e) => pg_error_response(&e),
     }
 }
 
@@ -635,7 +629,7 @@ pub async fn get_table_schema(
             })).collect();
             (StatusCode::OK, Json(json!({ "columns": columns })))
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        Err(e) => pg_error_response(&e),
     }
 }
 
@@ -684,7 +678,7 @@ pub async fn list_types(
             }).collect();
             (StatusCode::OK, Json(json!({ "types": types })))
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        Err(e) => pg_error_response(&e),
     }
 }
 
@@ -718,17 +712,43 @@ async fn cancel_backend(auth: &AuthState, project_id: &str, pid: i32) -> Result<
 /// Registra la consulta mientras se ejecuta. Si la petición se abandona (el
 /// cliente cierra la conexión) el guard se suelta antes de terminar y cancela
 /// la consulta en Postgres para que no siga corriendo huérfana.
-struct RunningGuard {
+pub(crate) struct RunningGuard {
     auth:       AuthState,
-    query_id:   String,
+    /// Solo con id del cliente se puede cancelar desde /query/cancel; sin él
+    /// sigue cancelando si la petición se abandona
+    query_id:   Option<String>,
     project_id: String,
     pid:        i32,
     finished:   bool,
 }
 
+impl RunningGuard {
+    pub(crate) async fn start(
+        auth:       &AuthState,
+        project_id: &str,
+        client:     &tokio_postgres::Client,
+        query_id:   Option<String>,
+    ) -> Result<Self, String> {
+        let pid: i32 = client
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await
+            .map_err(pg_err)?
+            .get(0);
+        if let Some(qid) = &query_id {
+            auth.running_queries.lock().unwrap().insert(qid.clone(), (project_id.to_string(), pid));
+        }
+        Ok(RunningGuard { auth: auth.clone(), query_id, project_id: project_id.to_string(), pid, finished: false })
+    }
+
+    /// La consulta terminó (bien o mal): al soltarse ya no hay que cancelar nada
+    pub(crate) fn finish(&mut self) { self.finished = true; }
+}
+
 impl Drop for RunningGuard {
     fn drop(&mut self) {
-        self.auth.running_queries.lock().unwrap().remove(&self.query_id);
+        if let Some(qid) = &self.query_id {
+            self.auth.running_queries.lock().unwrap().remove(qid);
+        }
         if !self.finished {
             let (auth, project_id, pid) = (self.auth.clone(), self.project_id.clone(), self.pid);
             tokio::spawn(async move { let _ = cancel_backend(&auth, &project_id, pid).await; });
@@ -782,18 +802,8 @@ async fn execute_query(
     apply_timeout(client, session.query_timeout).await?;
 
     let mut guard = match query_id {
-        Some(qid) => {
-            let pid: i32 = client
-                .query_one("SELECT pg_backend_pid()", &[])
-                .await
-                .map_err(pg_err)?
-                .get(0);
-            auth.running_queries.lock().unwrap().insert(qid.clone(), (project_id.to_string(), pid));
-            Some(RunningGuard {
-                auth: auth.clone(), query_id: qid, project_id: project_id.to_string(), pid, finished: false,
-            })
-        }
-        None => None,
+        Some(qid) => Some(RunningGuard::start(auth, project_id, client, Some(qid)).await?),
+        None      => None,
     };
 
     let upper = sql.trim_start().to_uppercase();
@@ -850,7 +860,7 @@ async fn execute_query(
         })
     };
 
-    if let Some(g) = guard.as_mut() { g.finished = true; }
+    if let Some(g) = guard.as_mut() { g.finish(); }
     result.map_err(query_err)
 }
 
@@ -908,7 +918,7 @@ pub async fn list_sequences(
             })).collect();
             (StatusCode::OK, Json(json!({ "sequences": seqs })))
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        Err(e) => pg_error_response(&e),
     }
 }
 
@@ -942,7 +952,7 @@ pub async fn list_routines(
             })).collect();
             (StatusCode::OK, Json(json!({ "routines": routines })))
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        Err(e) => pg_error_response(&e),
     }
 }
 
@@ -989,7 +999,7 @@ pub async fn get_sessions(
                 .collect();
             (StatusCode::OK, Json(json!({ "sessions": sessions })))
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        Err(e) => pg_error_response(&e),
     }
 }
 
@@ -1121,7 +1131,7 @@ pub async fn build_changes(
         .await
     {
         Ok(rows) => rows.iter().map(|r| r.get::<_, String>(0)).collect(),
-        Err(e)   => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        Err(e)   => return pg_error_response(&e),
     };
 
     if pk_cols.is_empty() {
