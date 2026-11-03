@@ -42,11 +42,35 @@ const maskLiterals = (sql) =>
         : m[0] + " ".repeat(m.length - 2) + m[0],
   );
 
+// Comienzo de un ALTER TABLE hasta el nombre de la tabla (con su schema y las
+// variantes IF EXISTS / ONLY / *). Lo que queda detrás es la lista de acciones.
+const ALTER_TABLE_HEAD =
+  /^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:"[^"]*"|[^\s".]+)(?:\s*\.\s*(?:"[^"]*"|[^\s".]+))?\s*\*?/i;
+
+// Un ALTER TABLE borra datos si alguna de sus acciones empieza por DROP
+// (`DROP [COLUMN] x`, `DROP CONSTRAINT x`). Las que llevan DROP dentro de un
+// `ALTER COLUMN` (DROP NOT NULL, DROP DEFAULT…) no borran nada y no cuentan.
+// Los paréntesis se quitan antes de partir por comas para que un CHECK o un
+// DEFAULT con comas no parta una acción en dos.
+const alterTableDrops = (head) => {
+  const m = ALTER_TABLE_HEAD.exec(head);
+  if (!m) return false;
+  let actions = head.slice(m[0].length);
+  let prev;
+  do {
+    prev = actions;
+    actions = actions.replace(/\([^()]*\)/g, " ");
+  } while (actions !== prev);
+  return actions.split(",").some((a) => /^DROP\b/i.test(a.trim()));
+};
+
 /**
- * Sentencias destructivas de un SQL: UPDATE o DELETE sin WHERE, TRUNCATE y
- * DROP. Devuelve el comienzo de cada una para enseñarlo en la confirmación.
+ * Sentencias destructivas de un SQL: UPDATE o DELETE sin WHERE, TRUNCATE, DROP
+ * y ALTER TABLE con DROP COLUMN o DROP CONSTRAINT. Con `rowDeletes` cuenta
+ * también cualquier DELETE aunque lleve WHERE (los borrados de filas de la
+ * rejilla). Devuelve el comienzo de cada una para enseñarlo en la confirmación.
  */
-export const destructiveStatements = (sql) => {
+export const destructiveStatements = (sql, { rowDeletes = false } = {}) => {
   const masked = maskLiterals(sql);
   const found = [];
   let from = 0;
@@ -55,8 +79,8 @@ export const destructiveStatements = (sql) => {
     from += part.length + 1;
     const head = part.trim().replace(/^WITH\b[\s\S]*?\)\s*(?=UPDATE|DELETE)/i, "");
     const destructive = /^(UPDATE|DELETE)\b/i.test(head)
-      ? !/\bWHERE\b/i.test(head)
-      : /^(TRUNCATE|DROP)\b/i.test(head);
+      ? (rowDeletes && /^DELETE\b/i.test(head)) || !/\bWHERE\b/i.test(head)
+      : /^(TRUNCATE|DROP)\b/i.test(head) || alterTableDrops(head);
     if (destructive) found.push(original.replace(/\s+/g, " ").slice(0, 80));
   }
   return found;

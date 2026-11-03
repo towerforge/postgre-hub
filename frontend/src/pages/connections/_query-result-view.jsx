@@ -3,23 +3,25 @@
 // JSON y, si la pestaña es de una tabla, edición en la propia rejilla con
 // inserciones, cambios y borrados pendientes que se aplican de una vez. El
 // estado de la rejilla vive aquí; el teclado y el portapapeles están en
-// `_use-grid-keyboard`, y el modal de aplicar y la ventana del valor completo
-// en sus piezas de al lado.
+// `_use-grid-keyboard`, el flujo de aplicar en `_use-apply-changes`, y sus
+// modales y la ventana del valor completo en sus piezas de al lado.
 import { useEffect, useRef, useState } from "react";
 import { ArrowUp, Download, Lock, Plus } from "lucide-react";
 import { Alert, Button, Badge, Text } from "@/components/ui";
 import { useAuth } from "@/contexts/auth-context";
-import { apiRunQuery, apiBuildChanges } from "@/services/connections";
-import { excelCol, isNumericType } from "./_query-utils";
+import { buildPendingPayload, excelCol, isNumericType } from "./_query-utils";
 import { saveResult } from "./_result-export";
 import { useGridKeyboard } from "./_use-grid-keyboard";
 import { CellPopover } from "./_cell-popover";
 import { ApplyChangesModal } from "./_apply-changes-modal";
+import { ProductionConfirmModal } from "./_production-confirm-modal";
+import { useApplyChanges } from "./_use-apply-changes";
 
 /**
  * Rejilla del resultado de una consulta. Solo es editable si la pestaña es de
  * una tabla (`schema` y `tableName`) y la conexión no es de solo lectura;
- * `onApplied` vuelve a ejecutar la consulta tras aplicar los cambios.
+ * `onApplied` vuelve a ejecutar la consulta tras aplicar los cambios. Con
+ * `production`, aplicar borrados de filas pide la confirmación de producción.
  */
 export const QueryResultView = ({
   result,
@@ -27,6 +29,8 @@ export const QueryResultView = ({
   schema,
   tableName,
   readOnly = false,
+  production = false,
+  connectionName,
   onApplied,
 }) => {
   const editable = !!(projectId && schema && tableName) && !readOnly;
@@ -44,10 +48,6 @@ export const QueryResultView = ({
   const [edits, setEdits] = useState(new Map());
   const [deletes, setDeletes] = useState(new Set());
   const [inserts, setInserts] = useState([]);
-  const [modalOpen, setModalOpen] = useState(false);
-  const [applying, setApplying] = useState(false);
-  const [applyError, setApplyError] = useState(null);
-  const [builtSQL, setBuiltSQL] = useState(null);
   // Selección en la que se está escribiendo: si cambia, la tecla siguiente
   // sustituye el valor en vez de añadirse.
   const typingSelRef = useRef(null);
@@ -136,6 +136,28 @@ export const QueryResultView = ({
     setWidths(null);
   }, [result]);
 
+  // Modal de Apply y confirmación de producción (ver `_use-apply-changes`)
+  const apply = useApplyChanges({
+    projectId,
+    schema,
+    tableName,
+    production,
+    buildPayload: () =>
+      buildPendingPayload({
+        columns: result.columns,
+        rows: result.rows,
+        edits,
+        deletes,
+        inserts,
+      }),
+    onApplied: () => {
+      setEdits(new Map());
+      setDeletes(new Set());
+      setInserts([]);
+      onApplied?.();
+    },
+  });
+
   if (result.affected !== undefined) {
     return (
       <div style={{ padding: 24, fontSize: 13, color: "var(--text-2)", fontFamily: "monospace" }}>
@@ -202,49 +224,6 @@ export const QueryResultView = ({
     : "";
   const isRange = !!sel && (sel.r0 !== sel.r1 || sel.c0 !== sel.c1);
 
-  const rowWhereCells = (ri) =>
-    result.rows[ri].map((val, ci) => ({
-      name: cols[ci].name,
-      type: cols[ci].type,
-      value: val === null || val === undefined ? null : String(val),
-    }));
-
-  const buildPendingPayload = () => {
-    const byRow = new Map();
-    for (const [k, raw] of edits) {
-      const [r, c] = k.split(":").map(Number);
-      if (deletes.has(r)) continue;
-      const list = byRow.get(r) ?? [];
-      list.push({ ci: c, raw });
-      byRow.set(r, list);
-    }
-    const updates = [...byRow.keys()]
-      .sort((a, b) => a - b)
-      .map((ri) => ({
-        set: byRow.get(ri).map(({ ci, raw }) => ({
-          name: cols[ci].name,
-          type: cols[ci].type,
-          raw,
-        })),
-        where: rowWhereCells(ri),
-      }));
-    const deleteRows = [...deletes]
-      .sort((a, b) => a - b)
-      .map((ri) => ({
-        where: rowWhereCells(ri),
-      }));
-    const insertRows = inserts.map((map) => ({
-      values: [...map.entries()]
-        .sort(([a], [b]) => a - b)
-        .map(([ci, raw]) => ({
-          name: cols[ci].name,
-          type: cols[ci].type,
-          raw,
-        })),
-    }));
-    return { inserts: insertRows, updates, deletes: deleteRows };
-  };
-
   const pendingCount = edits.size + deletes.size + inserts.length;
 
   const addInsertRow = () => {
@@ -252,41 +231,6 @@ export const QueryResultView = ({
     setInserts((arr) => [...arr, new Map()]);
     setSel({ ar: newIdx, ac: 0, r0: newIdx, c0: 0, r1: newIdx, c1: 0 });
     wrapRef.current?.focus();
-  };
-
-  const openApplyModal = async () => {
-    if (!projectId || !schema || !tableName) return;
-    setApplyError(null);
-    setBuiltSQL(null);
-    setModalOpen(true);
-    try {
-      const { sql } = await apiBuildChanges(projectId, {
-        schema,
-        table: tableName,
-        ...buildPendingPayload(),
-      });
-      setBuiltSQL(sql);
-    } catch (e) {
-      setApplyError(e instanceof Error ? e.message : "Failed to build SQL");
-    }
-  };
-
-  const handleExecute = async () => {
-    if (!projectId || !builtSQL) return;
-    setApplying(true);
-    setApplyError(null);
-    try {
-      await apiRunQuery(projectId, builtSQL);
-      setEdits(new Map());
-      setDeletes(new Set());
-      setInserts([]);
-      setModalOpen(false);
-      onApplied?.();
-    } catch (e) {
-      setApplyError(e instanceof Error ? e.message : "Apply failed");
-    } finally {
-      setApplying(false);
-    }
   };
 
   return (
@@ -605,7 +549,7 @@ export const QueryResultView = ({
               <Button
                 variant={7}
                 disabled={pendingCount === 0}
-                onClick={openApplyModal}
+                onClick={apply.open}
                 title="Preview and apply pending changes"
                 style={
                   pendingCount > 0 ? { color: "var(--om-accent)", fontWeight: 600 } : undefined
@@ -621,12 +565,21 @@ export const QueryResultView = ({
       </div>
       {expand && <CellPopover popover={expand} />}
       <ApplyChangesModal
-        open={modalOpen}
-        sql={builtSQL}
-        error={applyError}
-        applying={applying}
-        onClose={() => setModalOpen(false)}
-        onExecute={handleExecute}
+        open={apply.modalOpen}
+        sql={apply.builtSQL}
+        error={apply.error}
+        applying={apply.applying}
+        onClose={apply.close}
+        onExecute={apply.execute}
+      />
+      <ProductionConfirmModal
+        statements={apply.confirm}
+        connectionName={connectionName}
+        message="This is a production connection and these changes delete rows or remove objects:"
+        confirmLabel="Apply on production"
+        zIndex={10000}
+        onCancel={apply.cancelConfirm}
+        onConfirm={apply.confirmExecute}
       />
     </div>
   );

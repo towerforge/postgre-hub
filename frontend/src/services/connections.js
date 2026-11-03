@@ -26,11 +26,17 @@ export const apiTestConnection = (id) => apiPost(`/projects/${id}/test`);
 
 export const apiListTables = (id) => apiGet(`/projects/${id}/tables`);
 
+// Los nombres de tabla y de schema pueden llevar espacios, "/", "%", "?" o "#":
+// sin codificar romperían la ruta o la query string. El backend los decodifica.
+const tableUrl = (id, table) => `/projects/${id}/tables/${encodeURIComponent(table)}`;
+
 export const apiGetTableData = (id, table, schema = "public", limit = 100, offset = 0) =>
-  apiGet(`/projects/${id}/tables/${table}?schema=${schema}&limit=${limit}&offset=${offset}`);
+  apiGet(
+    `${tableUrl(id, table)}?schema=${encodeURIComponent(schema)}&limit=${limit}&offset=${offset}`,
+  );
 
 export const apiGetTableSchema = (id, table, schema = "public") =>
-  apiGet(`/projects/${id}/tables/${table}/schema?schema=${schema}`);
+  apiGet(`${tableUrl(id, table)}/schema?schema=${encodeURIComponent(schema)}`);
 
 export const apiListTypes = (id) => apiGet(`/projects/${id}/types`);
 
