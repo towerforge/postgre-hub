@@ -298,6 +298,66 @@
   outline: none;
 }
 
+/* Tira de pestañas: se queda con el hueco que dejan Nueva y Guardar /
+   Expandir / Run, que así nunca salen de la barra. Con muchas pestañas estas se
+   estrechan y cortan su nombre (como en un navegador), menos la activa; solo
+   al llegar al mínimo la tira se desplaza en horizontal */
+.tabStrip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  /* Sin barra visible: en 48px desplazaría las pestañas hacia arriba */
+  scrollbar-width: none;
+}
+
+.tabStrip > * {
+  flex-shrink: 0;
+}
+
+.tabStrip > :global(.vsc-tab) {
+  position: relative;
+  flex: 0 1 auto;
+  min-width: 72px;
+  overflow: hidden;
+}
+
+/* La activa no se estrecha: es la que se está leyendo */
+.tabStrip > :global(.vsc-tab.active) {
+  flex-shrink: 0;
+}
+
+/* En las inactivas la X no reserva sitio: aparece al pasar por encima,
+   tapando el final del nombre, para que estrechas sigan mostrando texto */
+.tabStrip > :global(.vsc-tab:not(.active)) {
+  padding-right: 12px;
+}
+.tabStrip > :global(.vsc-tab:not(.active)) > :global(.x) {
+  position: absolute;
+  right: 6px;
+  background: var(--om-bg-3);
+}
+.tabStrip > :global(.vsc-tab:not(.active)) > :global(.x:hover) {
+  background: var(--om-bg-4);
+}
+
+/* Nombre de la pestaña (el span sin clase entre el icono y la X) */
+.tabStrip > :global(.vsc-tab) > span:not([class]) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tabStrip > :global(.vsc-tab) > :global(.ico),
+.tabStrip > :global(.vsc-tab) > :global(.x),
+.tabStrip > :global(.vsc-tab) > :global(.dirty) {
+  flex-shrink: 0;
+}
+
 /* Run / Stop: separado de los iconos de la izquierda y del borde */
 .runButton {
   margin: 0 4px;

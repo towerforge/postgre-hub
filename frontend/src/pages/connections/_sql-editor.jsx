@@ -4,7 +4,9 @@
 // El estado se reparte en piezas de al lado: las pestañas en `_use-sql-tabs`,
 // la ejecución en `_use-query-runner` y la barra de pestañas en
 // `_sql-tabs-bar`. Aquí queda lo que las une (guardar, el atajo de teclado y
-// las pestañas que llegan de fuera).
+// las pestañas que llegan de fuera). Las pestañas del diseñador de tablas
+// (`kind: "designer"`) comparten la barra pero en vez del editor y el
+// resultado pintan `_table-designer`.
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { Terminal, Lock } from "lucide-react";
 import CodeMirror from "@uiw/react-codemirror";
@@ -25,6 +27,9 @@ import { SqlTabsBar } from "./_sql-tabs-bar";
 import { completionSchema } from "./_query-utils";
 import { useSqlTabs } from "./_use-sql-tabs";
 import { useQueryRunner } from "./_use-query-runner";
+import { TableDesigner } from "./_table-designer";
+import { DiscardChangesModal } from "./_discard-changes-modal";
+import { hasUnsavedChanges } from "@/lib/table-designer-edit";
 
 // Altura mínima del editor al expandirlo con el botón
 const EDITOR_HEIGHT_EXPANDED = 480;
@@ -34,7 +39,11 @@ const EDITOR_HEIGHT_EXPANDED = 480;
  * pestañas nuevas llegan por `newTabReq` (`{ key, sql, label, autoRun?,
  * schema?, tableName?, savedId? }`): cada `key` distinta abre una. `schema` y
  * `tableName` marcan la pestaña como de una tabla, lo que permite editar el
- * resultado; `structure` alimenta el autocompletado.
+ * resultado; `structure` alimenta el autocompletado. Con `designer` (un
+ * borrador de `lib/table-designer`) la petición abre el diseñador de tablas.
+ * - `schemas`: nombres de schema para el diseñador; `onNewSchema` abre su modal.
+ * - `onTableSaved({ schema, name, mode })`: el diseñador creó o cambió una tabla.
+ * - `onEditTable({ schema, name })`: "Edit table" desde los datos de una tabla.
  */
 export const SqlEditor = ({
   projectId,
@@ -43,6 +52,10 @@ export const SqlEditor = ({
   tables,
   structure,
   showInspector = true,
+  schemas = [],
+  onNewSchema,
+  onTableSaved,
+  onEditTable,
 }) => {
   const {
     tabs,
@@ -52,9 +65,12 @@ export const SqlEditor = ({
     activeSql,
     setSql,
     openTab,
+    openDesigner,
+    updateTab,
     addTab,
     closeTab,
     renameTab,
+    renameTableTabs,
     markSaved,
     openSaved,
   } = useSqlTabs(projectId);
@@ -79,6 +95,10 @@ export const SqlEditor = ({
 
   useEffect(() => {
     if (!newTabReq) return;
+    if (newTabReq.designer) {
+      openDesigner(newTabReq.designer, newTabReq.label);
+      return;
+    }
     const id = openTab({
       label: newTabReq.label,
       sql: newTabReq.sql,
@@ -141,6 +161,37 @@ export const SqlEditor = ({
     [structure, runRef],
   );
 
+  const designerTab = activeTab?.kind === "designer" ? activeTab : null;
+
+  // Cerrar un diseñador con cambios sin guardar pide confirmación antes
+  const [closingTabId, setClosingTabId] = useState(null);
+  const closingTab = tabs.find((t) => t.id === closingTabId);
+  const requestCloseTab = (id) => {
+    const tab = tabs.find((t) => t.id === id);
+    if (tab?.kind === "designer" && hasUnsavedChanges(tab.designer)) setClosingTabId(id);
+    else closeTab(id);
+  };
+  const closingName = closingTab
+    ? closingTab.designer?.name?.trim() || closingTab.designer?.original?.name || "the new table"
+    : null;
+
+  // El rótulo "<tabla> · edit" o "· structure" se fija al abrir el diseñador;
+  // se pinta según el modo actual por si la conexión cambió de solo lectura.
+  // Mientras no llega la conexión se deja el guardado.
+  const tabsForBar = project
+    ? tabs.map((t) =>
+        t.kind === "designer" && t.designer?.mode === "edit"
+          ? {
+              ...t,
+              label: t.label.replace(/ · (edit|structure)$/, readOnly ? " · structure" : " · edit"),
+            }
+          : t,
+      )
+    : tabs;
+
+  // SQL del diseñador o del modal de schema abierto como consulta normal
+  const openSqlInEditor = (sql) => openTab({ label: "DDL.sql", sql });
+
   const editorH = expanded ? Math.max(editorSize.size, EDITOR_HEIGHT_EXPANDED) : editorSize.size;
   const { loading, result: activeResult, error: activeError, inspector: activeInspector } = runner;
 
@@ -197,10 +248,10 @@ export const SqlEditor = ({
         {/* ── Editor ───────────────────────────────────── */}
         <div className="tile" style={{ flexShrink: 0 }}>
           <SqlTabsBar
-            tabs={tabs}
+            tabs={tabsForBar}
             activeTabId={activeTabId}
             onSelect={setActiveTabId}
-            onClose={closeTab}
+            onClose={requestCloseTab}
             onRename={renameTab}
             onAdd={addTab}
             onSave={saveActiveTab}
@@ -212,89 +263,137 @@ export const SqlEditor = ({
             onRun={runner.requestRun}
             onCancel={runner.cancelQuery}
             accent={accent}
+            queryActions={!designerTab}
           />
-          <div
-            style={{
-              height: editorH,
-              overflow: "hidden",
-            }}
-          >
-            <CodeMirror
-              key={activeTabId}
-              value={activeSql}
-              onChange={setSql}
-              theme={editorTheme}
-              extensions={extensions}
-              height={`${editorH}px`}
-              basicSetup={{
-                lineNumbers: true,
-                foldGutter: false,
-                highlightActiveLineGutter: false,
+          {!designerTab && (
+            <div
+              style={{
+                height: editorH,
+                overflow: "hidden",
               }}
-              style={{ fontSize: 13, height: "100%" }}
+            >
+              <CodeMirror
+                key={activeTabId}
+                value={activeSql}
+                onChange={setSql}
+                theme={editorTheme}
+                extensions={extensions}
+                height={`${editorH}px`}
+                basicSetup={{
+                  lineNumbers: true,
+                  foldGutter: false,
+                  highlightActiveLineGutter: false,
+                }}
+                style={{ fontSize: 13, height: "100%" }}
+              />
+            </div>
+          )}
+        </div>
+
+        {designerTab ? (
+          <div className="tile" style={{ flex: 1, minHeight: 0 }}>
+            <TableDesigner
+              key={designerTab.id}
+              projectId={projectId}
+              project={project}
+              tab={designerTab}
+              schemas={schemas}
+              onChange={(designer) => updateTab(designerTab.id, { designer })}
+              onNewSchema={onNewSchema}
+              onCancel={() => requestCloseTab(designerTab.id)}
+              onApplied={(table) => {
+                // Al crear se cierra el diseñador y se abren los datos; al
+                // editar sigue abierto y, si se renombró, esta pestaña y las
+                // de sus datos pasan al nombre nuevo
+                if (table.mode === "edit") {
+                  renameTableTabs(table.schema, table.previousName, table.name);
+                } else {
+                  closeTab(designerTab.id);
+                }
+                onTableSaved?.(table);
+              }}
+              onOpenInEditor={openSqlInEditor}
             />
           </div>
-        </div>
+        ) : (
+          <>
+            <Splitter
+              orientation="horizontal"
+              dragging={editorSize.dragging}
+              handleProps={editorSize.handleProps}
+            />
 
-        <Splitter
-          orientation="horizontal"
-          dragging={editorSize.dragging}
-          handleProps={editorSize.handleProps}
-        />
-
-        {/* ── Resultados ───────────────────────────────── */}
-        <div className="tile" style={{ flex: 1, minHeight: 0 }}>
-          <div
-            style={{
-              flex: 1,
-              display: "flex",
-              flexDirection: "column",
-              minHeight: 0,
-              background: "var(--vsc-bg-panel)",
-            }}
-          >
-            {loading ? (
-              <div style={{ padding: 32, display: "flex", justifyContent: "center" }}>
-                <Spinner />
-              </div>
-            ) : activeError ? (
-              <div style={{ margin: 12 }}>
-                <Alert tone="error">{activeError}</Alert>
-              </div>
-            ) : activeResult ? (
-              <QueryResultView
-                result={activeResult}
-                projectId={projectId}
-                schema={activeTab?.schema}
-                tableName={activeTab?.tableName}
-                readOnly={readOnly}
-                production={production}
-                connectionName={project?.name}
-                onApplied={() => runRef.current?.(undefined, activeTabId)}
-              />
-            ) : (
+            {/* ── Resultados ───────────────────────────────── */}
+            <div className="tile" style={{ flex: 1, minHeight: 0 }}>
               <div
                 style={{
+                  flex: 1,
                   display: "flex",
                   flexDirection: "column",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  height: "100%",
-                  gap: 8,
-                  color: "var(--vsc-fg-muted)",
-                  fontSize: 13,
-                  padding: 32,
+                  minHeight: 0,
+                  background: "var(--vsc-bg-panel)",
                 }}
               >
-                <Terminal size={32} style={{ opacity: 0.3 }} />
-                <span>Write a query and press Run</span>
+                {loading ? (
+                  <div style={{ padding: 32, display: "flex", justifyContent: "center" }}>
+                    <Spinner />
+                  </div>
+                ) : activeError ? (
+                  <div style={{ margin: 12 }}>
+                    <Alert tone="error">{activeError}</Alert>
+                  </div>
+                ) : activeResult ? (
+                  <QueryResultView
+                    result={activeResult}
+                    projectId={projectId}
+                    schema={activeTab?.schema}
+                    tableName={activeTab?.tableName}
+                    readOnly={readOnly}
+                    production={production}
+                    connectionName={project?.name}
+                    onApplied={() => runRef.current?.(undefined, activeTabId)}
+                    onEditTable={
+                      activeTab?.tableName && onEditTable
+                        ? () => onEditTable({ schema: activeTab.schema, name: activeTab.tableName })
+                        : undefined
+                    }
+                  />
+                ) : (
+                  <div
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      height: "100%",
+                      gap: 8,
+                      color: "var(--vsc-fg-muted)",
+                      fontSize: 13,
+                      padding: 32,
+                    }}
+                  >
+                    <Terminal size={32} style={{ opacity: 0.3 }} />
+                    <span>Write a query and press Run</span>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
-        </div>
+            </div>
+          </>
+        )}
       </div>
 
-      {showInspector && <QueryInspector data={activeInspector} project={project} tables={tables} />}
+      {showInspector && !designerTab && (
+        <QueryInspector data={activeInspector} project={project} tables={tables} />
+      )}
+
+      <DiscardChangesModal
+        tableName={closingName}
+        onCancel={() => setClosingTabId(null)}
+        onDiscard={() => {
+          closeTab(closingTabId);
+          setClosingTabId(null);
+        }}
+      />
 
       <ProductionConfirmModal
         statements={runner.confirm?.statements}

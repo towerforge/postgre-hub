@@ -22,6 +22,12 @@ import css from "@/css/design-system.module.css";
 import { CatalogRow, CatalogSection, SizeCompare } from "./_section";
 
 // Las mismas opciones que el modal de conexión
+const ON_DELETE_OPTIONS = [
+  { value: "no_action", label: "Don't allow it" },
+  { value: "cascade", label: "Delete their orders too" },
+  { value: "set_null", label: "Leave it empty", disabled: true },
+];
+
 const SSL_OPTIONS = [
   { value: "disable", label: "Disable" },
   { value: "prefer", label: "Prefer" },
@@ -78,6 +84,14 @@ export const CatalogForms = () => {
         </div>
       </CatalogRow>
 
+      <CatalogRow label="Input variant 2: title, the editable name of what is being created">
+        <div className={css.grid}>
+          <Input size="xl" variant={2} defaultValue="orders" aria-label="Table name" />
+          <Input size="xl" variant={2} placeholder="table_name" aria-label="Empty table name" />
+          <Input size="xl" variant={2} defaultValue="customers" aria-label="Locked name" disabled />
+        </div>
+      </CatalogRow>
+
       <CatalogRow label="PasswordInput and Textarea">
         <div className={css.grid}>
           <PasswordInput label="Password" placeholder="••••••••" />
@@ -85,7 +99,7 @@ export const CatalogForms = () => {
         </div>
       </CatalogRow>
 
-      <CatalogRow label="Select: plain, searchable, hint, error, disabled">
+      <CatalogRow label="Select: plain, searchable, hint, error, disabled, disabled option">
         <div className={css.grid}>
           <Select label="SSL" options={SSL_OPTIONS} defaultValue="prefer" />
           <Select
@@ -107,6 +121,12 @@ export const CatalogForms = () => {
             error="Choose an SSL mode"
           />
           <Select label="SSL" options={SSL_OPTIONS} defaultValue="require" disabled />
+          <Select
+            label="If a customer is deleted"
+            options={ON_DELETE_OPTIONS}
+            defaultValue="no_action"
+            hint="An option can be disabled: Leave it empty needs an optional column"
+          />
         </div>
       </CatalogRow>
 

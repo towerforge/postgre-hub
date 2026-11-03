@@ -1,15 +1,19 @@
+/* Pastilla del kit: contador o etiqueta corta de estado. Los tonos salen de los
+   tokens de color del tema mezclados con transparente, así que siguen el modo
+   claro u oscuro sin valores propios. */
 .badge {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   min-width: 18px;
   height: 18px;
-  padding: 0 5px;
+  padding: 0 6px;
   border-radius: 9px;
   font-family: var(--font-family);
   font-size: 11px;
   font-weight: 600;
   line-height: 1;
+  white-space: nowrap;
 }
 
 .accent {
@@ -20,4 +24,20 @@
 .neutral {
   background: var(--om-bg-4);
   color: var(--om-fg-dim);
+}
+
+/* Estados: algo nuevo, algo cambiado, algo que se va a perder */
+.success {
+  background: color-mix(in srgb, var(--om-green) 18%, transparent);
+  color: var(--om-green);
+}
+
+.warning {
+  background: color-mix(in srgb, var(--om-yellow) 18%, transparent);
+  color: var(--om-yellow);
+}
+
+.danger {
+  background: color-mix(in srgb, var(--om-red) 18%, transparent);
+  color: var(--om-red);
 }

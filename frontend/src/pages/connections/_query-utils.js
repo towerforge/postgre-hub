@@ -148,3 +148,14 @@ export const buildPendingPayload = ({ columns, rows, edits, deletes, inserts }) 
   }));
   return { inserts: insertRows, updates, deletes: deleteRows };
 };
+
+// Identificador entre comillas dobles, con las comillas de dentro dobladas:
+// el diseñador permite nombres con mayúsculas, espacios o comillas.
+export const quoteIdent = (name) => `"${name.replaceAll('"', '""')}"`;
+
+/** `"schema"."tabla"`, tal como aparece en la consulta de datos de una tabla. */
+export const qualifiedName = (schema, name) => `${quoteIdent(schema)}.${quoteIdent(name)}`;
+
+/** Consulta con la que se abren los datos de una tabla en su pestaña. */
+export const tableDataSql = (schema, name) =>
+  `SELECT *\nFROM ${qualifiedName(schema, name)}\nLIMIT 100;`;

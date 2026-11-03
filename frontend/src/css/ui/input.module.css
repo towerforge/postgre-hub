@@ -110,10 +110,11 @@
 
 .message {
   display: flex;
-  align-items: center;
+  /* Un mensaje largo parte en líneas: el icono se queda en la primera */
+  align-items: flex-start;
   gap: 5px;
   font-size: 12px;
-  line-height: 1;
+  line-height: 1.35;
   font-family: var(--font-family);
 }
 
@@ -125,6 +126,7 @@
 }
 .messageIcon {
   flex-shrink: 0;
+  margin-top: 2px;
 }
 
 /* ── Tamaños de la escala --control-* ── */
@@ -141,4 +143,34 @@
   --_px: var(--control-px-xl);
   --_icon: var(--control-icon-xl);
   --_radius: var(--control-radius-xl);
+}
+
+/* ── Variante 2, título: el nombre de lo que se crea, editable en su sitio.
+   Sin caja ni relleno lateral, con una raya debajo que se enciende al
+   enfocar. Conserva el alto del tamaño (--_h): solo cambia la letra. ── */
+.title .control {
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid var(--om-border-focus);
+  border-radius: 0;
+  corner-shape: round;
+}
+.title .control:focus-within {
+  border-bottom-color: var(--om-accent);
+  box-shadow: none;
+}
+.title .input {
+  padding: 0;
+  font-size: calc(var(--_fs) + 7px);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.title.error .control,
+.title.error .control:focus-within {
+  border-bottom-color: var(--om-red);
+  box-shadow: none;
+}
+.title.disabled .control {
+  opacity: 1;
+  border-bottom-color: transparent;
 }

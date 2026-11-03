@@ -1,10 +1,16 @@
 // Tabla de datos del kit. En escritorio es una tabla; en móvil cada fila pasa a
 // ser una tarjeta con «cabecera: valor», porque una tabla ancha no cabe. La
 // columna con cabecera vacía se trata como la de acciones y en la tarjeta va
-// al pie.
+// al pie. Dos aspectos: 1 en caja (borde y cabecera rellena, el de siempre) y
+// 2 llano (sin caja, solo rayas entre filas), para formularios en rejilla como
+// las columnas del diseñador de tablas.
 import styles from "@/css/ui/table.module.css";
 
+const VARIANT_CLASS = { 1: "", 2: styles.plain };
+
 /**
+ * `variant`: 1 en caja (por defecto) o 2 llano. `rowClassName(row)` añade una
+ * clase a la fila (y a su tarjeta en móvil) para marcar su estado.
  * `columns` es una lista de `{ key, header, render(row), align?: "left" | "right", shrink? }`;
  * `shrink` ajusta la columna a su contenido. `keyExtractor(row)` da la clave de
  * cada fila y `onRowHover` recibe la fila o `null` al salir.
@@ -17,6 +23,8 @@ export const Table = ({
   onRowClick,
   onRowHover,
   rowStyle,
+  rowClassName,
+  variant = 1,
 }) => {
   if (data.length === 0) {
     return <div className={styles.empty}>{emptyMessage}</div>;
@@ -27,7 +35,7 @@ export const Table = ({
 
   return (
     <>
-      <div className={styles.tableView}>
+      <div className={`${styles.tableView} ${VARIANT_CLASS[variant] ?? ""}`}>
         <div className={styles.wrap}>
           <table className={styles.table}>
             <thead className={styles.thead}>
@@ -52,7 +60,7 @@ export const Table = ({
               {data.map((row) => (
                 <tr
                   key={keyExtractor(row)}
-                  className={styles.tr}
+                  className={`${styles.tr} ${rowClassName?.(row) ?? ""}`}
                   style={{ cursor: onRowClick ? "pointer" : undefined, ...rowStyle?.(row) }}
                   onClick={onRowClick ? () => onRowClick(row) : undefined}
                   onMouseEnter={onRowHover ? () => onRowHover(row) : undefined}
@@ -83,7 +91,7 @@ export const Table = ({
         {data.map((row) => (
           <div
             key={keyExtractor(row)}
-            className={styles.card}
+            className={`${styles.card} ${rowClassName?.(row) ?? ""}`}
             style={{ cursor: onRowClick ? "pointer" : undefined, ...rowStyle?.(row) }}
             onClick={onRowClick ? () => onRowClick(row) : undefined}
           >

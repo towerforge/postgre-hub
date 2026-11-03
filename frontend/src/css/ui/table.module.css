@@ -149,3 +149,34 @@
     display: block;
   }
 }
+
+/* ── Variante 2, llana: sin caja ni cabecera rellena; una raya bajo cada
+   fila. Para rejillas que son formulario (las columnas del diseñador): los
+   campos ya marcan las celdas y la caja sobraría. ── */
+.plain .wrap {
+  border: 0;
+  border-radius: 0;
+  overflow: visible;
+}
+.plain .thead .tr {
+  background: transparent;
+}
+.plain .th {
+  padding: 0 8px 8px;
+  font-weight: 500;
+  color: var(--om-fg-muted);
+  border-bottom: 1px solid var(--om-border);
+}
+.plain .td {
+  padding: 8px;
+  vertical-align: top;
+}
+.plain .tr {
+  border-bottom: 1px solid var(--om-border);
+}
+.plain .tbody .tr:last-child {
+  border-bottom: 1px solid var(--om-border);
+}
+.plain .tbody .tr:hover {
+  background: transparent;
+}

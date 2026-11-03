@@ -24,6 +24,9 @@
   flex-direction: column;
   overflow: hidden;
   font-family: var(--font-family);
+  /* El panel recibe el foco al abrir (para que el teclado no se quede en lo de
+     debajo), pero no es un control: sin anillo */
+  outline: none;
 }
 
 /* Anchos predefinidos; sustituyen al ancho por defecto */

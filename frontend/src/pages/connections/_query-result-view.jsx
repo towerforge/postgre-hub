@@ -1,27 +1,26 @@
 // Rejilla del resultado de una consulta en el editor SQL (/connections/:id):
-// selección de celdas y filas, columnas redimensionables, exportar a CSV o
-// JSON y, si la pestaña es de una tabla, edición en la propia rejilla con
-// inserciones, cambios y borrados pendientes que se aplican de una vez. El
-// estado de la rejilla vive aquí; el teclado y el portapapeles están en
-// `_use-grid-keyboard`, el flujo de aplicar en `_use-apply-changes`, y sus
-// modales y la ventana del valor completo en sus piezas de al lado.
+// selección de celdas y filas, columnas redimensionables y, si la pestaña es
+// de una tabla, edición en la propia rejilla con inserciones, cambios y
+// borrados pendientes que se aplican de una vez. El estado de la rejilla vive
+// aquí; el teclado y el portapapeles están en `_use-grid-keyboard`, el flujo
+// de aplicar en `_use-apply-changes`, el pie (recuentos, exportar, Apply) en
+// `_result-footer`, y sus modales y la ventana del valor completo en sus
+// piezas de al lado.
 import { useEffect, useRef, useState } from "react";
-import { ArrowUp, Download, Lock, Plus } from "lucide-react";
-import { Alert, Button, Badge, Text } from "@/components/ui";
-import { useAuth } from "@/contexts/auth-context";
 import { buildPendingPayload, excelCol, isNumericType } from "./_query-utils";
-import { saveResult } from "./_result-export";
 import { useGridKeyboard } from "./_use-grid-keyboard";
 import { CellPopover } from "./_cell-popover";
 import { ApplyChangesModal } from "./_apply-changes-modal";
 import { ProductionConfirmModal } from "./_production-confirm-modal";
 import { useApplyChanges } from "./_use-apply-changes";
+import { ResultFooter } from "./_result-footer";
 
 /**
  * Rejilla del resultado de una consulta. Solo es editable si la pestaña es de
  * una tabla (`schema` y `tableName`) y la conexión no es de solo lectura;
  * `onApplied` vuelve a ejecutar la consulta tras aplicar los cambios. Con
  * `production`, aplicar borrados de filas pide la confirmación de producción.
+ * `onEditTable`, si llega, pone "Edit table" en el pie para abrir su estructura.
  */
 export const QueryResultView = ({
   result,
@@ -32,6 +31,7 @@ export const QueryResultView = ({
   production = false,
   connectionName,
   onApplied,
+  onEditTable,
 }) => {
   const editable = !!(projectId && schema && tableName) && !readOnly;
   // Selección: celda ancla (ar, ac) y rango (r0, c0)–(r1, c1), todo en índices.
@@ -52,34 +52,6 @@ export const QueryResultView = ({
   // sustituye el valor en vez de añadirse.
   const typingSelRef = useRef(null);
   const wrapRef = useRef(null);
-  // Guardado a CSV/JSON. En escritorio la petición espera al diálogo nativo:
-  // `saving` deshabilita los botones y `savedPath` avisa de dónde quedó.
-  const { desktop } = useAuth();
-  const [saving, setSaving] = useState(false);
-  const [savedPath, setSavedPath] = useState(null);
-  const [saveError, setSaveError] = useState(null);
-
-  // El aviso de la ruta guardada se retira solo al cabo de unos segundos
-  useEffect(() => {
-    if (!savedPath) return;
-    const t = setTimeout(() => setSavedPath(null), 6000);
-    return () => clearTimeout(t);
-  }, [savedPath]);
-
-  const handleSave = async (format) => {
-    setSaving(true);
-    setSavedPath(null);
-    setSaveError(null);
-    try {
-      const r = await saveResult(result, format, tableName, { desktop });
-      if (r.saved && r.path) setSavedPath(r.path);
-    } catch (e) {
-      setSaveError(e instanceof Error ? e.message : "Save failed");
-    } finally {
-      setSaving(false);
-    }
-  };
-
   useEffect(() => {
     setEdits(new Map());
     setDeletes(new Set());
@@ -216,15 +188,6 @@ export const QueryResultView = ({
     if (!widths) setWidths(current);
     resizingRef.current = { ci, startX: e.clientX, startW: current[ci] };
   };
-
-  const selLabel = sel
-    ? sel.r0 === sel.r1 && sel.c0 === sel.c1
-      ? `${excelCol(sel.c0)}${sel.r0 + 1}`
-      : `${excelCol(sel.c0)}${sel.r0 + 1}:${excelCol(sel.c1)}${sel.r1 + 1}`
-    : "";
-  const isRange = !!sel && (sel.r0 !== sel.r1 || sel.c0 !== sel.c1);
-
-  const pendingCount = edits.size + deletes.size + inserts.length;
 
   const addInsertRow = () => {
     const newIdx = result.rows.length + inserts.length;
@@ -443,126 +406,17 @@ export const QueryResultView = ({
           </tbody>
         </table>
       </div>
-      <div
-        style={{
-          height: 40,
-          flexShrink: 0,
-          display: "flex",
-          alignItems: "center",
-          gap: 20,
-          padding: "0 12px 0 16px",
-          borderTop: "1px solid var(--om-border)",
-          background: "var(--om-bg)",
-          fontFamily: "var(--font-mono)",
-          fontSize: 11,
-        }}
-      >
-        <span style={{ color: "var(--om-fg-muted)" }}>
-          <span>rows </span>
-          <span style={{ color: "var(--om-fg)" }}>{result.total ?? result.rows.length}</span>
-        </span>
-        {result.duration_ms !== undefined && (
-          <span style={{ color: "var(--om-fg-muted)" }}>
-            <span>time </span>
-            <span style={{ color: "var(--om-fg)" }}>{(result.duration_ms / 1000).toFixed(2)}s</span>
-          </span>
-        )}
-        <span style={{ color: sel ? "var(--om-accent)" : "var(--om-fg-muted)" }}>
-          {selLabel || "—"}
-        </span>
-        {isRange && sel && (
-          <span style={{ color: "var(--om-fg-muted)" }}>
-            {sel.r1 - sel.r0 + 1}R × {sel.c1 - sel.c0 + 1}C
-          </span>
-        )}
-        <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 4 }}>
-          {pendingCount > 0 && (
-            <span style={{ color: "var(--om-fg-muted)", marginRight: 12 }}>
-              {[
-                inserts.length > 0 && `${inserts.length} insert${inserts.length === 1 ? "" : "s"}`,
-                edits.size > 0 && `${edits.size} edit${edits.size === 1 ? "" : "s"}`,
-                deletes.size > 0 && `${deletes.size} delete${deletes.size === 1 ? "" : "s"}`,
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-            </span>
-          )}
-          {result.columns.length > 0 && (
-            <>
-              {saving && desktop && <Text variant="hint">Saving…</Text>}
-              {savedPath && (
-                <Text variant="hint" title={savedPath}>
-                  Saved to {savedPath.split(/[\\/]/).pop()}
-                </Text>
-              )}
-              {saveError && <Alert tone="error">{saveError}</Alert>}
-              <Button
-                variant={7}
-                onClick={() => handleSave("csv")}
-                disabled={saving}
-                title="Download all rows as CSV"
-              >
-                <Download size={13} />
-                CSV
-              </Button>
-              <Button
-                variant={7}
-                onClick={() => handleSave("json")}
-                disabled={saving}
-                title="Download all rows as JSON"
-              >
-                <Download size={13} />
-                JSON
-              </Button>
-            </>
-          )}
-          {/* Editar solo tiene sentido en la pestaña de una tabla y fuera de solo lectura */}
-          {readOnly && (
-            <span
-              title="This connection is read-only"
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 4,
-                marginLeft: 8,
-                color: "var(--om-fg-muted)",
-              }}
-            >
-              <Lock size={12} /> Read-only
-            </span>
-          )}
-          {editable && (
-            <>
-              <span
-                style={{
-                  width: 1,
-                  height: 16,
-                  background: "var(--om-border-focus)",
-                  margin: "0 4px",
-                }}
-              />
-              <Button variant={7} onClick={addInsertRow} title="Add a new empty row">
-                <Plus size={13} />
-                Add row
-              </Button>
-              {/* Apply solo destaca (azul + contador) cuando hay cambios pendientes */}
-              <Button
-                variant={7}
-                disabled={pendingCount === 0}
-                onClick={apply.open}
-                title="Preview and apply pending changes"
-                style={
-                  pendingCount > 0 ? { color: "var(--om-accent)", fontWeight: 600 } : undefined
-                }
-              >
-                <ArrowUp size={13} />
-                Apply
-                {pendingCount > 0 && <Badge>{pendingCount}</Badge>}
-              </Button>
-            </>
-          )}
-        </div>
-      </div>
+      <ResultFooter
+        result={result}
+        tableName={tableName}
+        sel={sel}
+        pending={{ inserts: inserts.length, edits: edits.size, deletes: deletes.size }}
+        readOnly={readOnly}
+        editable={editable}
+        onAddRow={addInsertRow}
+        onApply={apply.open}
+        onEditTable={onEditTable}
+      />
       {expand && <CellPopover popover={expand} />}
       <ApplyChangesModal
         open={apply.modalOpen}
@@ -577,6 +431,7 @@ export const QueryResultView = ({
         connectionName={connectionName}
         message="This is a production connection and these changes delete rows or remove objects:"
         confirmLabel="Apply on production"
+        title={`Apply on ${connectionName ?? "this connection"}?`}
         zIndex={10000}
         onCancel={apply.cancelConfirm}
         onConfirm={apply.confirmExecute}

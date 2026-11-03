@@ -10,6 +10,8 @@ import styles from "@/css/connections.module.css";
  * - `statements`: comienzo de cada sentencia destructiva; con una lista vacía
  *   o null el modal está cerrado.
  * - `message`: frase sobre la lista; `confirmLabel`: texto del botón rojo.
+ * - `title`: pregunta de la cabecera; por defecto "Run on <conexión>?". Quien
+ *   cambia el verbo del botón ("Apply on production") pasa el mismo aquí.
  * - `zIndex`: para pintarlo encima de otro modal (el de Apply de la rejilla).
  */
 export const ProductionConfirmModal = ({
@@ -17,6 +19,7 @@ export const ProductionConfirmModal = ({
   connectionName,
   message = "This is a production connection and the query changes every row or removes objects:",
   confirmLabel = "Run on production",
+  title,
   onCancel,
   onConfirm,
   zIndex,
@@ -24,7 +27,7 @@ export const ProductionConfirmModal = ({
   <Modal
     open={!!statements?.length}
     onClose={onCancel}
-    title={`Run on ${connectionName ?? "this connection"}?`}
+    title={title ?? `Run on ${connectionName ?? "this connection"}?`}
     size="sm"
     zIndex={zIndex}
     footer={
