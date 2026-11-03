@@ -1,6 +1,7 @@
 # Diseñador de tablas (propuesta)
 
-Estado: **análisis, sin implementar** (2026-11-03).
+Estado: **fases 0, 1 y 2 implementadas** (2026-11-03); la fase 3 queda pendiente.
+Decisiones de §10 tomadas: `snake_case` solo se sugiere; borrar tablas y schemas se queda en la fase 3.
 Diseño visual: https://claude.ai/artifact/QYGqByQwPoCbicy6gKBSWc (filas "Simplified version").
 
 Funcionalidad para crear schemas, crear tablas y editar tablas existentes (columnas, primary key,
