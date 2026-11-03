@@ -14,6 +14,7 @@ use crate::auth::AuthState;
 // ── SSH helpers ───────────────────────────────────────────────────────────────
 
 use crate::database::tunnels::{materialize_key, ssh_command, Askpass, NULL_DEVICE};
+use crate::database::quote_ident;
 
 fn free_local_port() -> Result<u16, String> {
     std::net::TcpListener::bind("127.0.0.1:0")
@@ -497,14 +498,6 @@ async fn dial(
     Ok(client)
 }
 
-// ── Sanitise identifier (prevent SQL injection via table/schema names) ─────────
-
-fn sanitize_ident(s: &str) -> String {
-    s.chars()
-        .filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
-        .collect()
-}
-
 // ── Handlers ─────────────────────────────────────────────────────────────────
 
 pub async fn test_connection(
@@ -586,17 +579,17 @@ pub async fn get_table_data(
     let limit       = q.limit.unwrap_or(100).clamp(1, 1000);
     let offset      = q.offset.unwrap_or(0).max(0);
     let schema      = q.schema.as_deref().unwrap_or("public");
-    let safe_table  = sanitize_ident(&table);
-    let safe_schema = sanitize_ident(schema);
+    // Se citan, no se filtran: filtrar caracteres convertía "Order Items" en OrderItems
+    let qualified   = format!("{}.{}", quote_ident(schema), quote_ident(&table));
 
-    let count_sql = format!(r#"SELECT COUNT(*) FROM "{safe_schema}"."{safe_table}""#);
+    let count_sql = format!("SELECT COUNT(*) FROM {qualified}");
     let total: i64 = match client.query_one(&count_sql, &[]).await {
         Ok(row) => row.get(0),
         Err(e)  => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
     };
 
     let sql = format!(
-        r#"SELECT row_to_json(t)::text FROM (SELECT * FROM "{safe_schema}"."{safe_table}" LIMIT {limit} OFFSET {offset}) t"#
+        "SELECT row_to_json(t)::text FROM (SELECT * FROM {qualified} LIMIT {limit} OFFSET {offset}) t"
     );
 
     match client.query(&sql, &[]).await {
@@ -655,6 +648,8 @@ pub async fn list_types(
         Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))),
     };
 
+    // Toda tabla, vista o secuencia tiene un tipo fila con typtype = 'c'; solo los creados con
+    // CREATE TYPE ... AS (...) apuntan a un pg_class con relkind = 'c' (mismo criterio que dump.rs)
     match client
         .query(
             "SELECT n.nspname, t.typname, t.typtype::text, \
@@ -663,6 +658,8 @@ pub async fn list_types(
              JOIN pg_namespace n ON n.oid = t.typnamespace \
              LEFT JOIN pg_enum e ON e.enumtypid = t.oid \
              WHERE t.typtype IN ('e', 'd', 'c') \
+               AND (t.typtype <> 'c' OR EXISTS ( \
+                    SELECT 1 FROM pg_class c WHERE c.oid = t.typrelid AND c.relkind = 'c')) \
                AND n.nspname NOT IN ('pg_catalog', 'information_schema') \
                AND t.typname NOT LIKE '\\_%' \
              GROUP BY n.nspname, t.typname, t.typtype \
@@ -1052,10 +1049,6 @@ pub struct BuildChangesRequest {
     pub deletes: Vec<DeleteRow>,
 }
 
-fn q_ident(s: &str) -> String {
-    format!("\"{}\"", s.replace('"', "\"\""))
-}
-
 fn is_numeric_type(t: &str) -> bool {
     matches!(t,
         "int2" | "int4" | "int8" | "float4" | "float8" |
@@ -1091,8 +1084,8 @@ fn pk_where_clause(pk_cols: &[String], where_cells: &[WhereCell]) -> Result<Vec<
         let c = where_cells.iter().find(|w| &w.name == pk)
             .ok_or_else(|| format!("Missing value for primary-key column \"{}\" in row", pk))?;
         Ok(match &c.value {
-            None    => format!("{} IS NULL", q_ident(&c.name)),
-            Some(v) => format!("{} = {}", q_ident(&c.name), q_lit(v, &c.r#type)),
+            None    => format!("{} IS NULL", quote_ident(&c.name)),
+            Some(v) => format!("{} = {}", quote_ident(&c.name), q_lit(v, &c.r#type)),
         })
     }).collect()
 }
@@ -1137,7 +1130,7 @@ pub async fn build_changes(
         })));
     }
 
-    let qualified = format!("{}.{}", q_ident(&body.schema), q_ident(&body.table));
+    let qualified = format!("{}.{}", quote_ident(&body.schema), quote_ident(&body.table));
     let mut stmts: Vec<String> = Vec::with_capacity(
         body.inserts.len() + body.updates.len() + body.deletes.len(),
     );
@@ -1147,7 +1140,7 @@ pub async fn build_changes(
             stmts.push(format!("INSERT INTO {} DEFAULT VALUES;", qualified));
             continue;
         }
-        let col_idents: Vec<String> = row.values.iter().map(|c| q_ident(&c.name)).collect();
+        let col_idents: Vec<String> = row.values.iter().map(|c| quote_ident(&c.name)).collect();
         let val_lits:   Vec<String> = row.values.iter().map(|c| {
             if c.raw.eq_ignore_ascii_case("null") {
                 "NULL".to_string()
@@ -1174,7 +1167,7 @@ pub async fn build_changes(
             } else {
                 q_lit(&c.raw, &c.r#type)
             };
-            format!("{} = {}", q_ident(&c.name), val)
+            format!("{} = {}", quote_ident(&c.name), val)
         }).collect();
 
         let where_clause = match pk_where_clause(&pk_cols, &row.r#where) {
