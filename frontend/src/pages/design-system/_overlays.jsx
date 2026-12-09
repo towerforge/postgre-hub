@@ -2,6 +2,8 @@
 // (formulario, confirmación destructiva y el ancho de Apply changes), todos con
 // las acciones en la prop `footer` según la regla de botones, y las superficies
 // Card variant 2 (panel) que comparten el login y el menú lateral, con ThemeToggle.
+// El de Apply changes abre encima la confirmación de producción, para ver que el
+// foco y Escape son solo del modal de arriba.
 import { useState } from "react";
 import { Trash2 } from "lucide-react";
 import {
@@ -29,6 +31,8 @@ export const CatalogOverlays = () => {
   // Modal abierto: "form", "confirm", "apply" o null
   const [modal, setModal] = useState(null);
   const close = () => setModal(null);
+  // Confirmación de producción apilada sobre "Apply changes"
+  const [stacked, setStacked] = useState(false);
 
   return (
     <CatalogSection
@@ -36,7 +40,7 @@ export const CatalogOverlays = () => {
       title="Overlays"
       description="Modal size is a width (sm 380, md 520, lg 720), not a control height. Its close button is Button variant 8."
     >
-      <CatalogRow label="Modal: open one to see its footer (actions in the footer prop, right aligned, xl)">
+      <CatalogRow label="Modal: open one to see its footer (actions in the footer prop, right aligned, xl). Apply changes stacks a second modal: focus, Tab and Escape stay in the top one">
         <Button variant={2} onClick={() => setModal("form")}>
           Form modal
         </Button>
@@ -138,7 +142,7 @@ export const CatalogOverlays = () => {
             <Button variant={2} size="xl" onClick={close}>
               Cancel
             </Button>
-            <Button variant={1} size="xl" onClick={close}>
+            <Button variant={1} size="xl" onClick={() => setStacked(true)}>
               Apply changes
             </Button>
           </>
@@ -152,6 +156,36 @@ export const CatalogOverlays = () => {
           {PENDING_SQL.map((stmt) => (
             <InfoBox key={stmt}>{stmt}</InfoBox>
           ))}
+        </div>
+      </Modal>
+
+      <Modal
+        open={stacked}
+        onClose={() => setStacked(false)}
+        title="Apply on Production?"
+        size="sm"
+        zIndex={10000}
+        footer={
+          <>
+            <Button variant={2} size="xl" onClick={() => setStacked(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant={6}
+              size="xl"
+              onClick={() => {
+                setStacked(false);
+                close();
+              }}
+            >
+              Apply on production
+            </Button>
+          </>
+        }
+      >
+        <div className={css.confirmText}>
+          This is a production connection and these changes delete rows:
+          <div className={css.confirmNote}>DELETE FROM public.users WHERE id = 3</div>
         </div>
       </Modal>
     </CatalogSection>

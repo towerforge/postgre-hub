@@ -1,6 +1,7 @@
 // Utilidades sin React del editor SQL: sacar tablas de una consulta, agrupar
 // por esquema, formatear tamaños y filas, generar ids de pestaña y de consulta
-// y preparar el esquema del autocompletado. Están aparte para que las piezas
+// y preparar el esquema del autocompletado y el cuerpo de los cambios de la
+// rejilla para `build-changes`. Están aparte para que las piezas
 // de la pantalla las compartan sin importarse entre sí.
 /** Tablas (`esquema.tabla` o `tabla`) que aparecen tras FROM o JOIN, sin repetir. */
 export const parseTablesFromSQL = (sql) => {
@@ -99,3 +100,62 @@ export const completionSchema = (structure) => {
   }
   return ns;
 };
+
+// Celdas de una fila tal como llegaron, para que el servidor la localice por
+// su clave primaria (`build-changes` elige qué columnas usa).
+const rowWhereCells = (columns, row) =>
+  row.map((val, ci) => ({
+    name: columns[ci].name,
+    type: columns[ci].type,
+    value: val === null || val === undefined ? null : String(val),
+  }));
+
+/**
+ * Cuerpo de `build-changes` con los cambios pendientes de la rejilla:
+ * `edits` (Map "fila:columna" → texto), `deletes` (Set de filas) e `inserts`
+ * (lista de Map columna → texto). Una fila marcada para borrar no se actualiza.
+ */
+export const buildPendingPayload = ({ columns, rows, edits, deletes, inserts }) => {
+  const byRow = new Map();
+  for (const [k, raw] of edits) {
+    const [r, c] = k.split(":").map(Number);
+    if (deletes.has(r)) continue;
+    const list = byRow.get(r) ?? [];
+    list.push({ ci: c, raw });
+    byRow.set(r, list);
+  }
+  const updates = [...byRow.keys()]
+    .sort((a, b) => a - b)
+    .map((ri) => ({
+      set: byRow.get(ri).map(({ ci, raw }) => ({
+        name: columns[ci].name,
+        type: columns[ci].type,
+        raw,
+      })),
+      where: rowWhereCells(columns, rows[ri]),
+    }));
+  const deleteRows = [...deletes]
+    .sort((a, b) => a - b)
+    .map((ri) => ({ where: rowWhereCells(columns, rows[ri]) }));
+  const insertRows = inserts.map((map) => ({
+    values: [...map.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([ci, raw]) => ({
+        name: columns[ci].name,
+        type: columns[ci].type,
+        raw,
+      })),
+  }));
+  return { inserts: insertRows, updates, deletes: deleteRows };
+};
+
+// Identificador entre comillas dobles, con las comillas de dentro dobladas:
+// el diseñador permite nombres con mayúsculas, espacios o comillas.
+export const quoteIdent = (name) => `"${name.replaceAll('"', '""')}"`;
+
+/** `"schema"."tabla"`, tal como aparece en la consulta de datos de una tabla. */
+export const qualifiedName = (schema, name) => `${quoteIdent(schema)}.${quoteIdent(name)}`;
+
+/** Consulta con la que se abren los datos de una tabla en su pestaña. */
+export const tableDataSql = (schema, name) =>
+  `SELECT *\nFROM ${qualifiedName(schema, name)}\nLIMIT 100;`;

@@ -12,15 +12,11 @@ use tokio_postgres::{Client, SimpleQueryMessage};
 
 use crate::auth::AuthState;
 use super::query::connect;
+use super::quote_ident;
 
 // Schemas internos que nunca se exportan (el _ de LIKE es comodín: se escapa)
 const SYSTEM_SCHEMAS: &str =
     "n.nspname NOT IN ('pg_catalog','information_schema','pg_toast') AND n.nspname NOT LIKE 'pg\\_%'";
-
-/// Identificador entre comillas dobles, escapando las que contenga
-fn qi(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
-}
 
 /// Envuelve una sentencia para que no falle si el objeto ya existe
 fn if_missing(stmt: &str) -> String {
@@ -151,7 +147,7 @@ async fn build_dump(client: &Client, req: &ExportRequest) -> Result<String, toki
     let s = &req.schemas;
     let mut out = String::with_capacity(64 * 1024);
     let now = Utc::now().format("%Y-%m-%d %H:%M:%S UTC");
-    let quoted: Vec<String> = s.iter().map(|x| qi(x)).collect();
+    let quoted: Vec<String> = s.iter().map(|x| quote_ident(x)).collect();
 
     out.push_str(&format!(
         "-- postgre-hub dump\n\
@@ -193,7 +189,7 @@ async fn build_dump(client: &Client, req: &ExportRequest) -> Result<String, toki
             for r in &rows {
                 out.push_str(&format!(
                     "CREATE EXTENSION IF NOT EXISTS {} WITH SCHEMA {};\n",
-                    qi(r.get(0)), qi(r.get(1))
+                    quote_ident(r.get(0)), quote_ident(r.get(1))
                 ));
             }
             out.push('\n');
@@ -243,12 +239,12 @@ async fn build_dump(client: &Client, req: &ExportRequest) -> Result<String, toki
                 let values: Vec<String> = r.get::<_, Vec<String>>(2)
                     .iter().map(|v| format!("'{}'", v.replace('\'', "''"))).collect();
                 out.push_str(&if_missing(&format!(
-                    "CREATE TYPE {}.{} AS ENUM ({})", qi(r.get(0)), qi(r.get(1)), values.join(", ")
+                    "CREATE TYPE {}.{} AS ENUM ({})", quote_ident(r.get(0)), quote_ident(r.get(1)), values.join(", ")
                 )));
             }
             for r in &composites {
                 out.push_str(&if_missing(&format!(
-                    "CREATE TYPE {}.{} AS ({})", qi(r.get(0)), qi(r.get(1)), r.get::<_, Vec<String>>(2).join(", ")
+                    "CREATE TYPE {}.{} AS ({})", quote_ident(r.get(0)), quote_ident(r.get(1)), r.get::<_, Vec<String>>(2).join(", ")
                 )));
             }
             out.push('\n');
@@ -267,7 +263,7 @@ async fn build_dump(client: &Client, req: &ExportRequest) -> Result<String, toki
             for r in &seqs {
                 out.push_str(&format!(
                     "CREATE SEQUENCE IF NOT EXISTS {}.{} AS {} START WITH {} INCREMENT BY {} MINVALUE {} MAXVALUE {} {};\n",
-                    qi(r.get(0)), qi(r.get(1)), r.get::<_, String>(2),
+                    quote_ident(r.get(0)), quote_ident(r.get(1)), r.get::<_, String>(2),
                     r.get::<_, i64>(3), r.get::<_, i64>(6), r.get::<_, i64>(4), r.get::<_, i64>(5),
                     if r.get::<_, bool>(7) { "CYCLE" } else { "NO CYCLE" }
                 ));
@@ -310,7 +306,7 @@ async fn build_dump(client: &Client, req: &ExportRequest) -> Result<String, toki
                 }
                 out.push_str(&format!(
                     "CREATE TABLE IF NOT EXISTS {}.{} (\n{}\n);\n",
-                    qi(schema), qi(name), defs.join(",\n")
+                    quote_ident(schema), quote_ident(name), defs.join(",\n")
                 ));
             }
             out.push('\n');
@@ -332,7 +328,7 @@ async fn build_dump(client: &Client, req: &ExportRequest) -> Result<String, toki
                 for r in &owned {
                     out.push_str(&format!(
                         "ALTER SEQUENCE {}.{} OWNED BY {}.{}.{};\n",
-                        qi(r.get(0)), qi(r.get(1)), qi(r.get(2)), qi(r.get(3)), qi(r.get(4))
+                        quote_ident(r.get(0)), quote_ident(r.get(1)), quote_ident(r.get(2)), quote_ident(r.get(3)), quote_ident(r.get(4))
                     ));
                 }
                 out.push('\n');
@@ -377,7 +373,7 @@ async fn build_dump(client: &Client, req: &ExportRequest) -> Result<String, toki
             for r in &rows {
                 out.push_str(&format!(
                     "ALTER TABLE {}.{} ALTER COLUMN {} SET DEFAULT {};\n",
-                    qi(r.get(0)), qi(r.get(1)), qi(r.get(2)), r.get::<_, String>(3)
+                    quote_ident(r.get(0)), quote_ident(r.get(1)), quote_ident(r.get(2)), r.get::<_, String>(3)
                 ));
             }
             out.push('\n');
@@ -397,10 +393,10 @@ async fn build_dump(client: &Client, req: &ExportRequest) -> Result<String, toki
                 &[&oid],
             ).await?;
             if cols.is_empty() { continue; }
-            let col_list: Vec<String> = cols.iter().map(|c| qi(c.get(0))).collect();
+            let col_list: Vec<String> = cols.iter().map(|c| quote_ident(c.get(0))).collect();
             let overriding = if cols.iter().any(|c| c.get::<_, bool>(1)) { " OVERRIDING SYSTEM VALUE" } else { "" };
 
-            let select = format!("SELECT {} FROM {}.{}", col_list.join(", "), qi(schema), qi(name));
+            let select = format!("SELECT {} FROM {}.{}", col_list.join(", "), quote_ident(schema), quote_ident(name));
             let mut rows: Vec<String> = vec![];
             for msg in client.simple_query(&select).await? {
                 if let SimpleQueryMessage::Row(row) = msg {
@@ -415,7 +411,7 @@ async fn build_dump(client: &Client, req: &ExportRequest) -> Result<String, toki
             for chunk in rows.chunks(500) {
                 out.push_str(&format!(
                     "INSERT INTO {}.{} ({}){overriding}\nVALUES\n{}\nON CONFLICT DO NOTHING;\n",
-                    qi(schema), qi(name), col_list.join(", "), chunk.join(",\n")
+                    quote_ident(schema), quote_ident(name), col_list.join(", "), chunk.join(",\n")
                 ));
             }
             if !rows.is_empty() { out.push('\n'); }
@@ -440,7 +436,7 @@ async fn build_dump(client: &Client, req: &ExportRequest) -> Result<String, toki
                 let target = match r.get::<_, Option<&str>>(4) {
                     Some(col) => format!(
                         "pg_get_serial_sequence('{}', '{}')",
-                        format!("{}.{}", qi(r.get(2)), qi(r.get(3))).replace('\'', "''"),
+                        format!("{}.{}", quote_ident(r.get(2)), quote_ident(r.get(3))).replace('\'', "''"),
                         col.replace('\'', "''")
                     ),
                     None => format!("'{}'", r.get::<_, String>(0).replace('\'', "''")),
@@ -467,7 +463,7 @@ async fn build_dump(client: &Client, req: &ExportRequest) -> Result<String, toki
             for r in &rows {
                 out.push_str(&if_missing(&format!(
                     "ALTER TABLE {}.{} ADD CONSTRAINT {} {}",
-                    qi(r.get(0)), qi(r.get(1)), qi(r.get(2)), r.get::<_, String>(3)
+                    quote_ident(r.get(0)), quote_ident(r.get(1)), quote_ident(r.get(2)), r.get::<_, String>(3)
                 )));
             }
             out.push('\n');
@@ -511,7 +507,7 @@ async fn build_dump(client: &Client, req: &ExportRequest) -> Result<String, toki
             for r in &rows {
                 out.push_str(&if_missing(&format!(
                     "ALTER TABLE {}.{} ADD CONSTRAINT {} {}",
-                    qi(r.get(0)), qi(r.get(1)), qi(r.get(2)), r.get::<_, String>(3)
+                    quote_ident(r.get(0)), quote_ident(r.get(1)), quote_ident(r.get(2)), r.get::<_, String>(3)
                 )));
             }
             out.push('\n');
@@ -537,10 +533,10 @@ async fn build_dump(client: &Client, req: &ExportRequest) -> Result<String, toki
                 if kind == "m" {
                     out.push_str(&format!(
                         "CREATE MATERIALIZED VIEW IF NOT EXISTS {}.{} AS\n{def}\nWITH {}DATA;\n",
-                        qi(schema), qi(name), if req.data { "" } else { "NO " }
+                        quote_ident(schema), quote_ident(name), if req.data { "" } else { "NO " }
                     ));
                 } else {
-                    out.push_str(&format!("CREATE OR REPLACE VIEW {}.{} AS\n{def};\n", qi(schema), qi(name)));
+                    out.push_str(&format!("CREATE OR REPLACE VIEW {}.{} AS\n{def};\n", quote_ident(schema), quote_ident(name)));
                 }
             }
             out.push('\n');

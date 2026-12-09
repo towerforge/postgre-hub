@@ -7,10 +7,17 @@
 
 const BASE = "/api";
 
-/** Error con el mensaje que devuelve la API (`{ error }`) o el estado HTTP. */
+/**
+ * Error con el mensaje que devuelve la API (`{ error }`) o el estado HTTP. El
+ * cuerpo entero va en `data` y el estado en `status`: algunas pantallas (el
+ * diseñador de tablas) necesitan el SQLSTATE, el código o la sentencia que falló.
+ */
 const errorOf = async (res) => {
   const data = await res.json().catch(() => null);
-  return new Error(data?.error ?? `${res.status} ${res.statusText}`);
+  const err = new Error(data?.error ?? `${res.status} ${res.statusText}`);
+  err.status = res.status;
+  err.data = data;
+  return err;
 };
 
 // Fuera de las pantallas públicas, un 401 significa que la sesión caducó:

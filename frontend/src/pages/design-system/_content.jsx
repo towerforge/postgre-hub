@@ -1,6 +1,7 @@
 // Catálogo del kit (/design-system), sección de contenido: Card con sus variantes
 // numeradas, ListItem con las filas de la lista de conexiones, Table con un resultado de consulta, y las piezas
-// de estado (Badge, StatPill, Alert, InfoBox y Spinner).
+// de estado (Badge, StatPill, Alert, InfoBox y Spinner). Table variant 2 (llana)
+// con filas teñidas y los tonos de estado de Badge salen del diseñador de tablas.
 import { Pencil, Plug } from "lucide-react";
 import {
   Alert,
@@ -28,6 +29,32 @@ const CARD_VARIANTS = [
   { variant: 3, name: "Default", use: "Layer with a border and a small radius. The default." },
   { variant: 4, name: "Filled", use: "Filled layer, no border or shadow. Groups inside a panel." },
   { variant: 5, name: "Outlined", use: "Transparent with a border. Optional or empty content." },
+];
+
+// Columnas de una tabla en edición, para Table variant 2 con `rowClassName`
+const DESIGN_ROWS = [
+  { id: 1, name: "id", type: "Automatic number", state: null },
+  { id: 2, name: "phone", type: "Text", state: "changed", tag: "Renamed (was telephone)" },
+  { id: 3, name: "fax", type: "Text", state: "deleted", tag: "Will be deleted" },
+  { id: 4, name: "country", type: "Text", state: "new", tag: "New" },
+];
+const DESIGN_TONE = { new: "success", changed: "warning", deleted: "danger" };
+const DESIGN_ROW_CLASS = { new: css.rowNew, changed: css.rowChanged, deleted: css.rowDeleted };
+const DESIGN_COLUMNS = [
+  {
+    key: "name",
+    header: "Column",
+    render: (r) => (
+      <span className={css.mono}>{r.state === "deleted" ? <del>{r.name}</del> : r.name}</span>
+    ),
+  },
+  { key: "type", header: "Type", render: (r) => r.type },
+  {
+    key: "state",
+    header: "Change",
+    shrink: true,
+    render: (r) => r.tag && <Badge tone={DESIGN_TONE[r.state]}>{r.tag}</Badge>,
+  },
 ];
 
 const CONNECTIONS = [
@@ -160,10 +187,28 @@ export const CatalogContent = () => (
       </div>
     </CatalogRow>
 
-    <CatalogRow label="Badge tones: accent and neutral">
+    <CatalogRow label="Table variant 2: plain, rows tinted with rowClassName">
+      <div className={css.full}>
+        <Table
+          variant={2}
+          columns={DESIGN_COLUMNS}
+          data={DESIGN_ROWS}
+          keyExtractor={(row) => row.id}
+          rowClassName={(row) => DESIGN_ROW_CLASS[row.state] ?? ""}
+        />
+      </div>
+    </CatalogRow>
+
+    <CatalogRow label="Badge tones: accent and neutral count">
       <Badge>3</Badge>
       <Badge tone="neutral">12 tables</Badge>
       <Badge tone="neutral">4.2 MB</Badge>
+    </CatalogRow>
+
+    <CatalogRow label="Badge tones: success, warning and danger mark a change">
+      <Badge tone="success">New</Badge>
+      <Badge tone="warning">Renamed (was telephone)</Badge>
+      <Badge tone="danger">Will be deleted</Badge>
     </CatalogRow>
 
     <CatalogRow label="StatPill">

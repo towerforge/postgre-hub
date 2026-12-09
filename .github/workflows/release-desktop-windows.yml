@@ -97,8 +97,14 @@ jobs:
         if: steps.signing.outputs.install_signer == 'true'
         run: cargo install artifact-signing-cli --locked
 
+      # ssh2 compila OpenSSL desde fuente (vendored-openssl) y su Configure
+      # necesita un Perl nativo de Windows: el de Git Bash (MSYS), primero en
+      # el PATH con shell: bash, no trae Locale::Maketext::Simple y falla.
+      # El runner trae Strawberry Perl; openssl-src lo toma de OPENSSL_SRC_PERL.
       - name: Build bundles
         working-directory: desktop
+        env:
+          OPENSSL_SRC_PERL: C:\Strawberry\perl\bin\perl.exe
         run: npx --yes @tauri-apps/cli@2.12.4 build ${{ steps.signing.outputs.args }}
 
       # Copia los bundles a dist/ como postgre-hub-desktop-windows-x86_64.<ext>.

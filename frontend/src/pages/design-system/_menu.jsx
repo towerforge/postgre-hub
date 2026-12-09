@@ -1,10 +1,12 @@
 // Catálogo del kit (/design-system), sección Menu: el menú desplegable con todos los
 // tipos de opción (icono, dato a la derecha, destructiva, deshabilitada), el rótulo no
 // clicable y el separador, alineado al principio y al final del disparador; y Avatar
-// en sus dos tamaños, cada fila en uno solo según la regla del catálogo.
+// en sus dos tamaños, cada fila en uno solo según la regla del catálogo. El menú
+// con `portal` dentro de una caja con scroll es el del árbol del esquema.
 import { useState } from "react";
 import { ChevronDown, Copy, Info, LogOut, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { Avatar, Button, Menu, MenuItem, MenuLabel, MenuSeparator, Text } from "@/components/ui";
+import css from "@/css/design-system.module.css";
 import { CatalogRow, CatalogSection } from "./_section";
 
 const NAMES = ["jordi", "ana", "postgres", "Marta"];
@@ -83,6 +85,29 @@ export const CatalogMenu = () => {
           <MenuItem onSelect={pick("Refresh")}>Refresh</MenuItem>
           <MenuItem onSelect={pick("Export")}>Export</MenuItem>
         </Menu>
+      </CatalogRow>
+
+      <CatalogRow label="Menu with portal inside a scrolling box; a long label wraps">
+        <div className={css.scrollBox}>
+          <span>orders</span>
+          <Menu
+            align="end"
+            portal
+            label="Actions for orders"
+            minWidth={180}
+            trigger={(props, { open }) => (
+              <Button {...props} variant={8} label="Actions for orders" active={open}>
+                <MoreHorizontal size={14} />
+              </Button>
+            )}
+          >
+            <MenuItem onSelect={pick("View data")}>View data</MenuItem>
+            <MenuItem disabled>Edit table</MenuItem>
+            <MenuLabel>
+              Read-only connection: you can view the structure but not change it.
+            </MenuLabel>
+          </Menu>
+        </div>
       </CatalogRow>
 
       <CatalogRow label="Avatar">

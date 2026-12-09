@@ -590,3 +590,34 @@
   border-radius: var(--panel-radius);
   corner-shape: squircle;
 }
+
+/* Ejemplo de Table variant 2: identificadores en monoespaciada y filas
+   teñidas con el color de su etiqueta (como en el diseñador de tablas) */
+.mono {
+  font-family: var(--font-mono);
+}
+.rowNew > td {
+  background: color-mix(in srgb, var(--om-green) 7%, transparent);
+}
+.rowChanged > td {
+  background: color-mix(in srgb, var(--om-yellow) 7%, transparent);
+}
+.rowDeleted > td {
+  background: color-mix(in srgb, var(--om-red) 7%, transparent);
+}
+
+/* Ejemplo de Menu con `portal`: una caja baja con scroll que recortaría la
+   superficie si no saliera a `body` */
+.scrollBox {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 260px;
+  height: 48px;
+  padding: 0 8px 0 12px;
+  overflow: auto;
+  border: 1px solid var(--om-border);
+  border-radius: var(--radius-2);
+  font-size: 13px;
+  color: var(--om-fg);
+}

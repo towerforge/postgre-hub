@@ -26,11 +26,17 @@ export const apiTestConnection = (id) => apiPost(`/projects/${id}/test`);
 
 export const apiListTables = (id) => apiGet(`/projects/${id}/tables`);
 
+// Los nombres de tabla y de schema pueden llevar espacios, "/", "%", "?" o "#":
+// sin codificar romperían la ruta o la query string. El backend los decodifica.
+const tableUrl = (id, table) => `/projects/${id}/tables/${encodeURIComponent(table)}`;
+
 export const apiGetTableData = (id, table, schema = "public", limit = 100, offset = 0) =>
-  apiGet(`/projects/${id}/tables/${table}?schema=${schema}&limit=${limit}&offset=${offset}`);
+  apiGet(
+    `${tableUrl(id, table)}?schema=${encodeURIComponent(schema)}&limit=${limit}&offset=${offset}`,
+  );
 
 export const apiGetTableSchema = (id, table, schema = "public") =>
-  apiGet(`/projects/${id}/tables/${table}/schema?schema=${schema}`);
+  apiGet(`${tableUrl(id, table)}/schema?schema=${encodeURIComponent(schema)}`);
 
 export const apiListTypes = (id) => apiGet(`/projects/${id}/types`);
 
@@ -43,6 +49,49 @@ export const apiGetStructure = (id) => apiGet(`/projects/${id}/structure`);
 
 /** Sesiones activas de la base de datos (`pg_stat_activity`). */
 export const apiGetSessions = (id) => apiGet(`/projects/${id}/sessions`);
+
+// ── Diseñador de tablas (DDL) ────────────────────────────────────────────────
+// El navegador nunca envía SQL: manda una lista de operaciones (`create_schema`,
+// `create_table`, `alter_table`) y el backend genera, valida y ejecuta el DDL.
+
+/**
+ * Definición completa de una tabla para el diseñador: columnas, clave, FK
+ * salientes y entrantes, índices, `version`, permisos, `can_edit` y
+ * `read_only_reason`.
+ */
+export const apiGetTableDefinition = (id, table, schema = "public") =>
+  apiGet(`${tableUrl(id, table)}/definition?schema=${encodeURIComponent(schema)}`);
+
+/**
+ * Tablas a las que se puede enlazar (con su clave) y permisos de creación:
+ * `{ tables: [{ schema, name, key_columns, can_reference }], privileges, read_only }`.
+ */
+export const apiListDdlTables = (id, schema) =>
+  apiGet(`/projects/${id}/ddl/tables${schema ? `?schema=${encodeURIComponent(schema)}` : ""}`);
+
+/**
+ * SQL que generarían las operaciones, sin ejecutarlo: `{ statements, sql,
+ * sql_hash, errors, read_only }`. Los errores de validación llegan en `errors`
+ * con un 200; `version` (solo con un único alter_table) da 409 si la tabla cambió.
+ */
+export const apiPreviewDdl = (id, operations, version, signal) =>
+  apiPost(`/projects/${id}/ddl/preview`, { operations, version }, signal);
+
+/** Comprobación de datos a petición (nulos, duplicados, huérfanos, filas): `{ ok, count, more, samples }`. */
+export const apiCheckDdl = (id, check) => apiPost(`/projects/${id}/ddl/check`, check);
+
+/**
+ * Aplica las operaciones en una transacción. `sqlHash` es el de la vista previa
+ * revisada (409 si ya no coincide). Devuelve `{ ok, applied, duration_ms, sql,
+ * tables }`; si una sentencia falla, el error trae `data.failed_statement`.
+ */
+export const apiApplyDdl = (id, { operations, sqlHash, version, queryId }) =>
+  apiPost(`/projects/${id}/ddl/apply`, {
+    operations,
+    sql_hash: sqlHash,
+    version,
+    query_id: queryId,
+  });
 
 // ── Consultas ────────────────────────────────────────────────────────────────
 

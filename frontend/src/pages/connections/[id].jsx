@@ -2,7 +2,9 @@
 // esquema, en el centro las pestañas de consulta y, encima, los modales de
 // exportar, importar y diagrama ER. Esta pantalla carga lo que comparten todas
 // las piezas (la conexión, sus tablas, tipos, secuencias, rutinas y estructura)
-// y traduce los clics del árbol en peticiones de pestaña nueva para el editor.
+// y traduce los clics del árbol en peticiones de pestaña nueva para el editor,
+// incluidas las del diseñador de tablas ("New table", "Edit table") y el
+// modal "New schema".
 import { useState, useEffect, useRef } from "react";
 import { useParams } from "react-router-dom";
 import { usePageTitle } from "@/contexts/page-title-context";
@@ -18,11 +20,15 @@ import {
   apiListSequences,
   apiListRoutines,
   apiGetStructure,
+  apiListSchemas,
 } from "@/services/connections";
+import { newTableDraft } from "@/lib/table-designer";
+import { tableDataSql } from "./_query-utils";
 import { SqlEditor } from "./_sql-editor";
 import { SchemaSidebar } from "./_schema-sidebar";
 import { ExportModal, ImportModal } from "./_sql-transfer-modals";
 import { ErDiagramModal } from "./_er-diagram-modal";
+import { NewSchemaModal } from "./_new-schema-modal";
 
 const QueryEditor = () => {
   const { id } = useParams();
@@ -39,6 +45,9 @@ const QueryEditor = () => {
   const [transfer, setTransfer] = useState(null);
   const [structure, setStructure] = useState(null);
   const [diagramOpen, setDiagramOpen] = useState(false);
+  // Todos los schemas de usuario, también los vacíos que el árbol de tablas no ve
+  const [schemas, setSchemas] = useState([]);
+  const [newSchemaOpen, setNewSchemaOpen] = useState(false);
   const tabReqKey = useRef(0);
 
   // Recarga el árbol de esquemas (también después de importar).
@@ -58,6 +67,14 @@ const QueryEditor = () => {
       .catch(() => {});
     apiGetStructure(id)
       .then(setStructure)
+      .catch(() => {});
+    loadSchemas();
+  };
+
+  const loadSchemas = () => {
+    if (!id) return;
+    apiListSchemas(id)
+      .then((r) => setSchemas((r.schemas ?? []).map((s) => s.name)))
       .catch(() => {});
   };
 
@@ -86,6 +103,9 @@ const QueryEditor = () => {
     apiGetStructure(id)
       .then(setStructure)
       .catch(() => {});
+    apiListSchemas(id)
+      .then((r) => setSchemas((r.schemas ?? []).map((s) => s.name)))
+      .catch(() => {});
   }, [id, setPageTitle]);
 
   // Acciones de toda la conexión en la barra superior: siguen a mano aunque el
@@ -112,7 +132,7 @@ const QueryEditor = () => {
   );
 
   const openTableTab = (table) => {
-    const sql = `SELECT *\nFROM "${table.schema}"."${table.name}"\nLIMIT 100;`;
+    const sql = tableDataSql(table.schema, table.name);
     setNewTabReq({
       sql,
       label: `${table.name}.sql`,
@@ -121,6 +141,42 @@ const QueryEditor = () => {
       schema: table.schema,
       tableName: table.name,
     });
+  };
+
+  // Diseñador de tablas: una pestaña más del editor con su borrador
+  const openNewTable = (schema) => {
+    setNewTabReq({
+      label: "New table",
+      designer: newTableDraft(schema || schemas[0] || "public"),
+      key: ++tabReqKey.current,
+    });
+  };
+
+  // La definición la carga el diseñador; aquí solo se dice qué tabla es. En
+  // solo lectura se abre igual, para ver la estructura sin poder cambiarla.
+  const openEditTable = (table) => {
+    setNewTabReq({
+      label: `${table.name} · ${readOnly ? "structure" : "edit"}`,
+      designer: {
+        mode: "edit",
+        schema: table.schema,
+        name: table.name,
+        columns: [],
+        foreignKeys: [],
+        indexes: [],
+      },
+      key: ++tabReqKey.current,
+    });
+  };
+
+  const openSqlTab = (sql) =>
+    setNewTabReq({ sql, label: "DDL.sql", key: ++tabReqKey.current, autoRun: false });
+
+  // Tras crear una tabla: el árbol se recarga y se abren sus datos. Tras
+  // editarla solo se recarga el árbol: el diseñador sigue abierto.
+  const onTableSaved = (table) => {
+    loadSchema();
+    if (table.mode === "create") openTableTab({ ...table, type: "BASE TABLE" });
   };
 
   const openTypeTab = (type) => {
@@ -154,6 +210,11 @@ const QueryEditor = () => {
           onOpenType={openTypeTab}
           onOpenSequence={openSequenceTab}
           onOpenRoutine={openRoutineTab}
+          schemas={schemas}
+          readOnly={readOnly}
+          onNewTable={openNewTable}
+          onEditTable={openEditTable}
+          onNewSchema={() => setNewSchemaOpen(true)}
         />
       )}
 
@@ -177,6 +238,17 @@ const QueryEditor = () => {
             structure={structure}
             onOpenTable={(schema, name) => openTableTab({ schema, name, type: "BASE TABLE" })}
           />
+          <NewSchemaModal
+            open={newSchemaOpen}
+            onClose={() => setNewSchemaOpen(false)}
+            projectId={id}
+            schemas={schemas}
+            readOnly={readOnly}
+            production={project?.environment === "production"}
+            connectionName={project?.name}
+            onCreated={loadSchemas}
+            onOpenInEditor={openSqlTab}
+          />
         </>
       )}
 
@@ -197,6 +269,10 @@ const QueryEditor = () => {
           tables={tables}
           structure={structure}
           showInspector={rightVisible}
+          schemas={schemas}
+          onNewSchema={() => setNewSchemaOpen(true)}
+          onTableSaved={onTableSaved}
+          onEditTable={openEditTable}
         />
       </div>
     </div>

@@ -1,0 +1,55 @@
+/* Árbol del esquema de /connections/:id (`pages/connections/_schema-tree-row.jsx`
+   y `_schema-sidebar.jsx`): lo que añade el menú de acciones de cada fila a
+   las filas globales `.tree .row` de index.css. */
+
+/* Foco de teclado visible: las filas son focusables (Enter abre, Espacio elige) */
+:global(.tree .row:focus-visible) {
+  outline: 2px solid var(--om-accent);
+  outline-offset: -2px;
+}
+
+/* Botón ⋯ de la fila: flota a la derecha sobre el dato (tamaño, recuento) y
+   solo aparece al pasar, con foco o con el menú abierto; el dato se aparta
+   para dejarle sitio. Sin hueco fijo, la fila no cambia de alto ni de ancho. */
+.hasMenu {
+  position: relative;
+}
+.menuSlot {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  transform: translateY(-50%);
+  display: inline-flex;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+}
+.hasMenu:hover .menuSlot,
+.hasMenu:focus-within .menuSlot,
+.menuSlot:has([aria-expanded="true"]) {
+  opacity: 1;
+  pointer-events: auto;
+}
+.hasMenu:hover :global(.meta),
+.hasMenu:focus-within :global(.meta),
+.hasMenu:has([aria-expanded="true"]) :global(.meta) {
+  visibility: hidden;
+}
+
+/* En táctil no hay hover: el botón se ve siempre */
+@media (hover: none) {
+  .menuSlot {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .hasMenu :global(.meta) {
+    visibility: hidden;
+  }
+}
+
+/* "Create the first table" bajo un schema vacío: el icono en la columna de
+   los glifos y el texto en la de los nombres (8 de margen + 28 de sangría,
+   menos el relleno del botón) */
+.firstTable {
+  padding-left: 22px;
+}
