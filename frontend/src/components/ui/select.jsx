@@ -10,8 +10,18 @@ import styles from "@/css/ui/select.module.css";
 
 const SIZES = ["lg", "xl"];
 
+// Siguiente opción elegible desde `from` en la dirección `step` (±1); se queda
+// donde está si no hay ninguna
+const nextEnabled = (list, from, step) => {
+  for (let i = from + step; i >= 0 && i < list.length; i += step) {
+    if (!list[i].disabled) return i;
+  }
+  return from;
+};
+
 /**
- * `options` es una lista de `{ value, label }`. `onChange` recibe un evento
+ * `options` es una lista de `{ value, label, disabled? }`; una opción
+ * deshabilitada se ve atenuada y no se puede elegir. `onChange` recibe un evento
  * imitado (`{ target: { name, value } }`) para poder compartir manejador con los
  * inputs nativos de un formulario. `size`: lg 32px (por defecto)
  * o xl 38px; el campo de búsqueda del desplegable usa el mismo alto que el disparador.
@@ -74,6 +84,7 @@ export const Select = ({
   };
 
   const handleSelect = (opt) => {
+    if (opt.disabled) return;
     if (!isControlled) setInternalValue(opt.value);
     closeDropdown();
     onChange?.({ target: { name: name ?? "", value: opt.value } });
@@ -89,10 +100,10 @@ export const Select = ({
     }
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      setActiveIndex((i) => Math.min(i + 1, filtered.length - 1));
+      setActiveIndex((i) => nextEnabled(filtered, i, 1));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      setActiveIndex((i) => Math.max(i - 1, 0));
+      setActiveIndex((i) => nextEnabled(filtered, i, -1));
     } else if (e.key === "Enter") {
       e.preventDefault();
       if (filtered[activeIndex]) handleSelect(filtered[activeIndex]);
@@ -158,29 +169,31 @@ export const Select = ({
                       setActiveIndex(0);
                     }}
                     onKeyDown={handleKeyDown}
-                    placeholder="Buscar..."
+                    placeholder="Search…"
                   />
                 </div>
               </div>
             )}
             <ul id={`${id}-listbox`} className={styles.list} role="listbox">
               {filtered.length === 0 ? (
-                <li className={styles.noResults}>Sin resultados</li>
+                <li className={styles.noResults}>No results</li>
               ) : (
                 filtered.map((opt, i) => (
                   <li
                     key={opt.value}
                     role="option"
                     aria-selected={opt.value === value}
+                    aria-disabled={opt.disabled || undefined}
                     className={[
                       styles.option,
-                      i === activeIndex ? styles.optionActive : "",
+                      opt.disabled ? styles.optionDisabled : "",
+                      i === activeIndex && !opt.disabled ? styles.optionActive : "",
                       opt.value === value ? styles.optionSelected : "",
                     ]
                       .filter(Boolean)
                       .join(" ")}
                     onMouseDown={() => handleSelect(opt)}
-                    onMouseEnter={() => setActiveIndex(i)}
+                    onMouseEnter={() => !opt.disabled && setActiveIndex(i)}
                   >
                     {opt.label}
                   </li>

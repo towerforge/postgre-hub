@@ -1,12 +1,18 @@
 // Campo de texto del kit: etiqueta, icono a cada lado, pista y mensaje de
 // error debajo. El resto de props van tal cual al <input>, así que se usa como
-// uno nativo (controlado o no). Es la base de PasswordInput.
+// uno nativo (controlado o no). Es la base de PasswordInput. Dos aspectos:
+// 1 campo en caja (por defecto) y 2 título, sin caja y con letra grande, para
+// el nombre editable de lo que se está creando (el diseñador de tablas).
 import { AlertCircle } from "lucide-react";
 import styles from "@/css/ui/input.module.css";
 
 const SIZES = ["lg", "xl"];
 
+const VARIANT_CLASS = { 1: "", 2: styles.title };
+
 /**
+ * `variant`: 1 en caja (por defecto) o 2 título (sin caja, raya inferior y
+ * letra de título; mide igual que el resto del tamaño elegido).
  * `error` sustituye a `hint` y pinta el borde en rojo. `size`: lg 32px
  * (por defecto) o xl 38px; mide lo mismo que un Button del mismo tamaño.
  */
@@ -17,6 +23,7 @@ export const Input = ({
   iconLeft,
   iconRight,
   size = "lg",
+  variant = 1,
   disabled,
   required,
   id,
@@ -26,6 +33,7 @@ export const Input = ({
   const wrapperClass = [
     styles.wrapper,
     styles[SIZES.includes(size) ? size : "lg"],
+    VARIANT_CLASS[variant] ?? "",
     disabled ? styles.disabled : "",
     error ? styles.error : "",
   ].join(" ");

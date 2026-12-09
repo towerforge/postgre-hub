@@ -5,6 +5,9 @@
 // Los datos pueden venir de versiones antiguas, estar corruptos o no estar
 // disponibles (modo privado, cuota llena): en todos esos casos se vuelve a la
 // pestaña vacía de siempre sin lanzar errores.
+// Las pestañas del diseñador de tablas (`kind: "designer"`) guardan también su
+// borrador, para que una tabla a medio diseñar sobreviva a la recarga.
+import { restoreDraft } from "@/lib/table-designer";
 import { newTabId } from "./_query-utils";
 
 const KEY_PREFIX = "sql-tabs:";
@@ -36,6 +39,19 @@ export const loadTabs = (connectionId) => {
     data.tabs.forEach((t, i) => {
       if (!t || typeof t !== "object") return;
       const id = newTabId();
+      if (t.kind === "designer") {
+        const designer = restoreDraft(t.designer);
+        // Un borrador ilegible no deja una pestaña rota: se descarta
+        if (!designer) return;
+        tabs.push({
+          id,
+          kind: "designer",
+          label: optionalString(t.label) ?? "New table",
+          designer,
+        });
+        if (i === data.active) activeId = id;
+        return;
+      }
       tabs.push({
         id,
         label: optionalString(t.label) ?? `Query ${i + 1}`,
@@ -64,13 +80,11 @@ export const saveTabs = (connectionId, tabs, activeId) => {
         0,
         tabs.findIndex((t) => t.id === activeId),
       ),
-      tabs: tabs.map(({ label, sql, schema, tableName, savedId }) => ({
-        label,
-        sql,
-        schema,
-        tableName,
-        savedId,
-      })),
+      tabs: tabs.map(({ kind, designer, label, sql, schema, tableName, savedId }) =>
+        kind === "designer"
+          ? { kind, label, designer }
+          : { label, sql, schema, tableName, savedId },
+      ),
     };
     localStorage.setItem(keyOf(connectionId), JSON.stringify(data));
   } catch {

@@ -4,12 +4,24 @@
 // cierra con Escape. Entra y sale animado (motion), por eso decide `open` y no
 // quien lo usa montándolo o desmontándolo. Si aun así se monta condicionalmente,
 // basta envolverlo en `<AnimatePresence>`: la salida se propaga hasta aquí.
-import { useEffect, useState } from "react";
+//
+// Foco: al abrir entra en el panel (en el campo con `autoFocus` si lo hay, si
+// no en el propio panel), Tab no sale de él y al cerrar vuelve a donde estaba.
+// Con modales apilados (la confirmación de producción sobre otro) solo el de
+// arriba atiende Escape y Tab, así que el de debajo no recibe nada.
+import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { X } from "lucide-react";
 import { Button } from "./button";
 import styles from "@/css/ui/modal.module.css";
+
+// Modales abiertos, del de abajo al de arriba
+const stack = [];
+const isTop = (id) => stack[stack.length - 1] === id;
+
+const FOCUSABLE =
+  'a[href], button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
 const SIZE_CLASS = {
   sm: styles.sizeSm,
@@ -50,14 +62,65 @@ export const Modal = ({
     };
   }, [open]);
 
+  const id = useId();
+  const titleId = `${id}-title`;
+  const panelRef = useRef(null);
+
+  // Apilado y foco: entrar al abrir, volver al cerrar
+  useEffect(() => {
+    if (!open) return undefined;
+    const previous = document.activeElement;
+    stack.push(id);
+    // Tras montar: si un campo con autoFocus ya tiene el foco, se respeta
+    const t = setTimeout(() => {
+      const panel = panelRef.current;
+      if (panel && !panel.contains(document.activeElement)) panel.focus({ preventScroll: true });
+    }, 0);
+    return () => {
+      clearTimeout(t);
+      const at = stack.indexOf(id);
+      if (at >= 0) stack.splice(at, 1);
+      if (previous instanceof HTMLElement && previous.isConnected) {
+        previous.focus({ preventScroll: true });
+      }
+    };
+  }, [open, id]);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e) => {
-      if (e.key === "Escape") onClose();
+      if (!isTop(id)) return;
+      if (e.key === "Escape") {
+        onClose();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      // Trampa de foco: Tab da la vuelta dentro del panel
+      const panel = panelRef.current;
+      if (!panel) return;
+      const items = [...panel.querySelectorAll(FOCUSABLE)].filter((el) => el.offsetParent);
+      if (items.length === 0) {
+        e.preventDefault();
+        panel.focus();
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      const inside = panel.contains(document.activeElement);
+      if (
+        e.shiftKey &&
+        (document.activeElement === first || !inside || document.activeElement === panel)
+      ) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (document.activeElement === last || !inside)) {
+        e.preventDefault();
+        first.focus();
+      }
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open, onClose, id]);
 
   // Montado mientras está abierto o saliendo. Un modal cerrado no deja un
   // AnimatePresence vacío que, con `propagate`, bloquearía la salida del padre.
@@ -87,6 +150,11 @@ export const Modal = ({
           transition={{ duration: 0.22, ease: "easeOut" }}
         >
           <motion.div
+            ref={panelRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={title !== undefined ? titleId : undefined}
+            tabIndex={-1}
             className={`${styles.panel} ${widthOverride ? "" : SIZE_CLASS[size]}`}
             style={{ ...widthOverride, ...heightOverride }}
             initial={{ opacity: 0, scale: 0.92, y: 16 }}
@@ -101,7 +169,9 @@ export const Modal = ({
           >
             {title !== undefined && (
               <div className={styles.header}>
-                <span className={styles.title}>{title}</span>
+                <span id={titleId} className={styles.title}>
+                  {title}
+                </span>
                 {!hideClose && (
                   <Button variant={8} label="Close" onClick={onClose}>
                     <X size={16} />

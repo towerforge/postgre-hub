@@ -1,6 +1,9 @@
 // Árbol del esquema de la conexión abierta: tablas y vistas, tipos,
 // secuencias y rutinas agrupados por esquema. Solo pinta y avisa: los datos y
 // lo que pasa al abrir un objeto los decide la pantalla /connections/:id.
+// Las tablas y los schemas tienen su menú (View data · Edit table, New table
+// here · New schema…), la cabecera "+ New table" y un schema vacío ofrece
+// "Create the first table": son las entradas al diseñador de tablas.
 import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -11,8 +14,20 @@ import {
   Shapes,
   ListOrdered,
   SquareFunction,
+  Plus,
 } from "lucide-react";
-import { Spinner, Splitter, Button, useResizable } from "@/components/ui";
+import {
+  Spinner,
+  Splitter,
+  Button,
+  MenuItem,
+  MenuLabel,
+  MenuSeparator,
+  useResizable,
+} from "@/components/ui";
+import { TreeRow } from "./_schema-tree-row";
+import treeStyles from "@/css/schema-tree.module.css";
+import { READ_ONLY_REASON } from "@/lib/table-designer";
 import { fmtRows, fmtSize, groupBy } from "./_query-utils";
 
 // Color del icono de cada tipo de objeto en el árbol.
@@ -47,6 +62,9 @@ const Empty = () => (
  * Árbol del esquema en la barra lateral izquierda (por portal en
  * `#left-sidebar-slot`). Un clic selecciona; doble clic llama a `onOpen*` con
  * el objeto para abrirlo en una pestaña.
+ * - `schemas`: todos los schemas de usuario, para enseñar también los vacíos.
+ * - `readOnly`: deshabilita crear y editar, con el motivo.
+ * - `onNewTable(schema)`, `onEditTable(table)`, `onNewSchema()`: el diseñador.
  */
 export const SchemaSidebar = ({
   tables,
@@ -58,6 +76,11 @@ export const SchemaSidebar = ({
   onOpenType,
   onOpenSequence,
   onOpenRoutine,
+  schemas = [],
+  readOnly = false,
+  onNewTable,
+  onEditTable,
+  onNewSchema,
 }) => {
   const [sidebarTab, setSidebarTab] = useState("tables");
   const panel = useResizable({ key: "schema", initial: 280, min: 200, max: 600, axis: "x" });
@@ -83,18 +106,22 @@ export const SchemaSidebar = ({
 
   const [expandedSchemas, setExpandedSchemas] = useState(() => new Set());
   const [activeKey, setActiveKey] = useState(null);
+  // Schema de la última fila elegida: ahí crea la tabla "+ New table"
+  const [selectedSchema, setSelectedSchema] = useState(null);
+  const newTableSchema = selectedSchema ?? schemas[0] ?? tables[0]?.schema ?? "public";
 
   useEffect(() => {
-    const schemas = new Set([
+    const all = new Set([
+      ...schemas,
       ...tables.map((t) => t.schema),
       ...types.map((t) => t.schema),
       ...sequences.map((s) => s.schema),
       ...routines.map((r) => r.schema),
     ]);
-    setExpandedSchemas(schemas);
+    setExpandedSchemas(all);
     // Solo se vuelve a desplegar todo cuando cambia el número de objetos, no
     // en cada render en que llegan listas nuevas con el mismo contenido.
-  }, [tables.length, types.length, sequences.length, routines.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [schemas.length, tables.length, types.length, sequences.length, routines.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const toggleSchema = (schema) =>
     setExpandedSchemas((prev) => {
@@ -103,43 +130,100 @@ export const SchemaSidebar = ({
       return next;
     });
 
-  const itemRow = (key, name, meta, onClick) => {
-    const active = activeKey === key;
+  // `menu`: opciones del menú de la fila (solo las tablas lo tienen)
+  const itemRow = (key, name, meta, onClick, { schema, menu, menuLabel } = {}) => (
+    <TreeRow
+      key={key}
+      selected={activeKey === key}
+      onSelect={() => {
+        setActiveKey(key);
+        if (schema) setSelectedSchema(schema);
+      }}
+      onActivate={onClick}
+      indent={28}
+      glyph={rowIcon(sidebarTab, meta)}
+      glyphColor={ROW_ICON_COLOR[sidebarTab]}
+      name={name}
+      meta={meta}
+      menu={menu}
+      menuLabel={menuLabel}
+    />
+  );
+
+  // El motivo del solo lectura va como rótulo bajo las opciones deshabilitadas
+  const readOnlyNote = readOnly && <MenuLabel>{READ_ONLY_REASON}</MenuLabel>;
+
+  const tableMenu = (t) => {
+    const view = t.type === "VIEW";
     return (
-      <button
-        key={key}
-        className={`row${active ? " sel" : ""}`}
-        onClick={() => setActiveKey(key)}
-        onDoubleClick={() => {
-          setActiveKey(key);
-          onClick?.();
-        }}
-        style={{ paddingLeft: 28 }}
-      >
-        <span className="glyph" style={{ color: ROW_ICON_COLOR[sidebarTab] }}>
-          {rowIcon(sidebarTab, meta)}
-        </span>
-        <span className="name">{name}</span>
-        {meta != null && <span className="meta">{meta}</span>}
-      </button>
+      <>
+        <MenuItem onSelect={() => onOpenTable(t)}>View data</MenuItem>
+        <MenuItem disabled={readOnly || view || !onEditTable} onSelect={() => onEditTable?.(t)}>
+          Edit table
+        </MenuItem>
+        {/* En solo lectura la estructura se puede ver, aunque no cambiar */}
+        {readOnly && !view && onEditTable && (
+          <MenuItem onSelect={() => onEditTable(t)}>View structure</MenuItem>
+        )}
+        {view && !readOnly && <MenuLabel>Views cannot be edited here.</MenuLabel>}
+        {readOnlyNote}
+      </>
     );
   };
 
-  const schemaGroup = (schema, count, children) => {
+  const schemaMenu = (schema) => (
+    <>
+      <MenuItem disabled={readOnly || !onNewTable} onSelect={() => onNewTable?.(schema)}>
+        New table here
+      </MenuItem>
+      <MenuSeparator />
+      <MenuItem disabled={readOnly || !onNewSchema} onSelect={() => onNewSchema?.()}>
+        New schema…
+      </MenuItem>
+      {readOnlyNote}
+    </>
+  );
+
+  // Solo los schemas del árbol de tablas tienen menú: crear tablas y schemas
+  const schemaGroup = (schema, count, children, { withMenu = false } = {}) => {
     const expanded = expandedSchemas.has(schema);
     return (
       <div key={schema}>
-        <button className="row" onClick={() => toggleSchema(schema)}>
-          <span className="glyph">
-            {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-          </span>
-          <span className="name">{schema}</span>
-          <span className="meta">{count}</span>
-        </button>
+        <TreeRow
+          expanded={expanded}
+          onSelect={() => setSelectedSchema(schema)}
+          onToggle={() => toggleSchema(schema)}
+          glyph={expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          name={schema}
+          meta={count}
+          menu={withMenu ? schemaMenu(schema) : undefined}
+          menuLabel={`Actions for schema ${schema}`}
+        />
         {expanded && children}
       </div>
     );
   };
+
+  // Un schema sin tablas invita a crear la primera
+  const firstTableLink = (schema) => (
+    <div key={`first:${schema}`} className={treeStyles.firstTable}>
+      <Button
+        variant={4}
+        disabled={readOnly || !onNewTable}
+        title={readOnly ? READ_ONLY_REASON : undefined}
+        onClick={() => onNewTable?.(schema)}
+      >
+        <Plus size={13} />
+        Create the first table
+      </Button>
+    </div>
+  );
+
+  // Schemas del árbol de tablas: los que tienen tablas y, sin búsqueda, los vacíos
+  const tableSchemas = [
+    ...Object.keys(groupedTables),
+    ...(q ? [] : schemas.filter((s) => !groupedTables[s])),
+  ];
 
   const [slot, setSlot] = useState(null);
   useEffect(() => {
@@ -178,6 +262,17 @@ export const SchemaSidebar = ({
           <span className="name">Database</span>
           <span className="badge">{currentTotal}</span>
           <span style={{ marginLeft: "auto" }} />
+          {sidebarTab === "tables" && (
+            <Button
+              variant={7}
+              disabled={readOnly || !onNewTable}
+              title={readOnly ? READ_ONLY_REASON : `Create a table in ${newTableSchema}`}
+              onClick={() => onNewTable?.(newTableSchema)}
+            >
+              <Plus size={13} />
+              New table
+            </Button>
+          )}
           <div ref={menuRef} style={{ position: "relative" }}>
             <Button variant={7} active={menuOpen} onClick={() => setMenuOpen((v) => !v)}>
               {currentTab.label}
@@ -209,25 +304,34 @@ export const SchemaSidebar = ({
               <Spinner />
             </div>
           ) : sidebarTab === "tables" ? (
-            Object.keys(groupedTables).length === 0 ? (
+            tableSchemas.length === 0 ? (
               <Empty />
             ) : (
-              Object.entries(groupedTables).map(([schema, tbls]) =>
-                schemaGroup(
+              tableSchemas.map((schema) => {
+                const tbls = groupedTables[schema] ?? [];
+                return schemaGroup(
                   schema,
                   tbls.length,
-                  tbls.map((t) =>
-                    itemRow(
-                      `t:${t.schema}.${t.name}`,
-                      t.name,
-                      t.type === "VIEW"
-                        ? "view"
-                        : fmtSize(t.size_bytes) || fmtRows(t.row_count) || undefined,
-                      () => onOpenTable(t),
-                    ),
-                  ),
-                ),
-              )
+                  tbls.length === 0
+                    ? firstTableLink(schema)
+                    : tbls.map((t) =>
+                        itemRow(
+                          `t:${t.schema}.${t.name}`,
+                          t.name,
+                          t.type === "VIEW"
+                            ? "view"
+                            : fmtSize(t.size_bytes) || fmtRows(t.row_count) || undefined,
+                          () => onOpenTable(t),
+                          {
+                            schema: t.schema,
+                            menu: tableMenu(t),
+                            menuLabel: `Actions for ${t.name}`,
+                          },
+                        ),
+                      ),
+                  { withMenu: true },
+                );
+              })
             )
           ) : sidebarTab === "types" ? (
             Object.keys(groupedTypes).length === 0 ? (

@@ -68,6 +68,9 @@ const SizeRail = ({ size, height }) => {
           <SizeProbe size={size} name="Input" field>
             <Input size={size} placeholder="Host" aria-label="Host" />
           </SizeProbe>
+          <SizeProbe size={size} name="Input variant 2" field>
+            <Input size={size} variant={2} defaultValue="orders" aria-label="Table name" />
+          </SizeProbe>
           <SizeProbe size={size} name="PasswordInput" field>
             <PasswordInput size={size} placeholder="Password" aria-label="Password" />
           </SizeProbe>

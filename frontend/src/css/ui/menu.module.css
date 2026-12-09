@@ -28,6 +28,13 @@
   color: var(--om-fg);
   white-space: nowrap;
 }
+/* En portal (`portal`): fija respecto a la ventana, por encima de los modales.
+   La posición llega por estilo en línea desde el disparador medido. */
+.fixed {
+  position: fixed;
+  top: auto;
+  z-index: 10050;
+}
 .alignStart {
   left: 0;
   transform-origin: top left;
@@ -35,6 +42,15 @@
 .alignEnd {
   right: 0;
   transform-origin: top right;
+}
+.fixed.alignStart {
+  left: auto;
+}
+.fixed.fromBottom.alignStart {
+  transform-origin: bottom left;
+}
+.fixed.fromBottom.alignEnd {
+  transform-origin: bottom right;
 }
 
 /* Fila común de opción y rótulo: alto lg, icono y texto como Button 7 */
@@ -78,8 +94,18 @@
   background: color-mix(in srgb, var(--om-red) 14%, transparent);
 }
 
-/* Rótulo: informa, no actúa; atenuado y sin hover */
+/* Rótulo: informa, no actúa; atenuado y sin hover. Puede ser una frase (el
+   motivo de unas opciones deshabilitadas), así que parte en líneas y crece en
+   alto en vez de ensanchar el menú. */
 .label {
+  height: auto;
+  min-height: var(--control-h-lg);
+  padding-top: 7px;
+  padding-bottom: 7px;
+  box-sizing: border-box;
+  max-width: 280px;
+  line-height: 1.35;
+  white-space: normal;
   color: var(--om-fg-muted);
   cursor: default;
 }

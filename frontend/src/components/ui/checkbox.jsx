@@ -1,14 +1,28 @@
+// Casilla del kit: caja con tilde y etiqueta opcional, operable con teclado.
 import { Check } from "lucide-react";
 import styles from "@/css/ui/checkbox.module.css";
 
-/** Casilla controlada (`checked` + `onChange(next)`), operable con teclado. `description` es el texto secundario bajo la etiqueta. */
-export const Checkbox = ({ checked, onChange, label, description, disabled }) => {
+/**
+ * Casilla controlada (`checked` + `onChange(next)`), operable con teclado.
+ * `description` es el texto secundario bajo la etiqueta. Sin `label` visible
+ * (una columna de tabla ya rotulada), `aria-label` le da nombre.
+ */
+export const Checkbox = ({
+  checked,
+  onChange,
+  label,
+  description,
+  disabled,
+  "aria-label": ariaLabel,
+}) => {
   return (
     <div
       className={`${styles.root} ${description ? styles.withDescription : ""} ${disabled ? styles.disabled : ""}`}
       onClick={() => !disabled && onChange(!checked)}
       role="checkbox"
       aria-checked={checked}
+      aria-disabled={disabled || undefined}
+      aria-label={ariaLabel}
       tabIndex={disabled ? -1 : 0}
       onKeyDown={(e) => {
         if (!disabled && (e.key === "Enter" || e.key === " ")) {

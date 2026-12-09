@@ -1,53 +1,35 @@
-// Zona central del editor SQL (/connections/:id): pestañas de consulta con
-// CodeMirror, ejecución y cancelación, guardado de consultas y el resultado
-// de cada pestaña. También rellena la barra de estado y el panel inferior de
-// historial, que son de la aplicación. El estado de las pestañas vive aquí
-// porque lo comparten el editor, el resultado, el inspector y el historial.
-import { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import {
-  Play,
-  Square,
-  Terminal,
-  Maximize2,
-  Minimize2,
-  X,
-  Plus,
-  FileCode2,
-  Save,
-  Lock,
-} from "lucide-react";
+// Zona central del editor SQL (/connections/:id): compone las pestañas de
+// consulta con CodeMirror, el resultado de cada una y el inspector, y rellena la
+// barra de estado y el panel inferior de historial, que son de la aplicación.
+// El estado se reparte en piezas de al lado: las pestañas en `_use-sql-tabs`,
+// la ejecución en `_use-query-runner` y la barra de pestañas en
+// `_sql-tabs-bar`. Aquí queda lo que las une (guardar, el atajo de teclado y
+// las pestañas que llegan de fuera). Las pestañas del diseñador de tablas
+// (`kind: "designer"`) comparten la barra pero en vez del editor y el
+// resultado pintan `_table-designer`.
+import { useState, useEffect, useCallback, useMemo } from "react";
+import { Terminal, Lock } from "lucide-react";
 import CodeMirror from "@uiw/react-codemirror";
 import { sql as sqlLang, PostgreSQL } from "@codemirror/lang-sql";
 import { keymap } from "@codemirror/view";
 import { editorTheme } from "./_editor-theme";
 import { useSetStatusBar } from "@/contexts/status-bar-context";
 import { useSetHistoryBar } from "@/contexts/history-bar-context";
-import { Alert, Button, Modal, Spinner, Splitter, useResizable, useSpinner } from "@/components/ui";
+import { Alert, Spinner, Splitter, useResizable } from "@/components/ui";
 import { avatarColor } from "@/components/connections-shell";
-import { destructiveStatements, readableOn } from "@/lib/environments";
-import {
-  apiRunQuery,
-  apiCancelQuery,
-  apiCreateSavedQuery,
-  apiUpdateSavedQuery,
-} from "@/services/connections";
+import { apiCreateSavedQuery, apiUpdateSavedQuery } from "@/services/connections";
 import { QueryInspector } from "./_query-inspector";
 import { QueryResultView } from "./_query-result-view";
 import { QueryHistoryPanel } from "./_query-history-panel";
 import { ShortcutsButton } from "./_keyboard-shortcuts";
-import { newTabId, newQueryId, parseTablesFromSQL, completionSchema } from "./_query-utils";
-import { loadTabs, saveTabs } from "./_sql-tabs-storage";
-
-// Si la cancelación en el servidor no responde en este tiempo, se corta la petición.
-const CANCEL_ABORT_MS = 3000;
-
-// Traduce los errores de cancelación de Postgres a un mensaje claro.
-const queryErrorMessage = (msg, timeoutSecs) => {
-  if (msg.includes("canceling statement due to user request")) return "Query cancelled.";
-  if (msg.includes("canceling statement due to statement timeout"))
-    return `Query cancelled: it exceeded the ${timeoutSecs}s timeout set for this connection.`;
-  return msg;
-};
+import { ProductionConfirmModal } from "./_production-confirm-modal";
+import { SqlTabsBar } from "./_sql-tabs-bar";
+import { completionSchema } from "./_query-utils";
+import { useSqlTabs } from "./_use-sql-tabs";
+import { useQueryRunner } from "./_use-query-runner";
+import { TableDesigner } from "./_table-designer";
+import { DiscardChangesModal } from "./_discard-changes-modal";
+import { hasUnsavedChanges } from "@/lib/table-designer-edit";
 
 // Altura mínima del editor al expandirlo con el botón
 const EDITOR_HEIGHT_EXPANDED = 480;
@@ -57,7 +39,11 @@ const EDITOR_HEIGHT_EXPANDED = 480;
  * pestañas nuevas llegan por `newTabReq` (`{ key, sql, label, autoRun?,
  * schema?, tableName?, savedId? }`): cada `key` distinta abre una. `schema` y
  * `tableName` marcan la pestaña como de una tabla, lo que permite editar el
- * resultado; `structure` alimenta el autocompletado.
+ * resultado; `structure` alimenta el autocompletado. Con `designer` (un
+ * borrador de `lib/table-designer`) la petición abre el diseñador de tablas.
+ * - `schemas`: nombres de schema para el diseñador; `onNewSchema` abre su modal.
+ * - `onTableSaved({ schema, name, mode })`: el diseñador creó o cambió una tabla.
+ * - `onEditTable({ schema, name })`: "Edit table" desde los datos de una tabla.
  */
 export const SqlEditor = ({
   projectId,
@@ -66,176 +52,64 @@ export const SqlEditor = ({
   tables,
   structure,
   showInspector = true,
+  schemas = [],
+  onNewSchema,
+  onTableSaved,
+  onEditTable,
 }) => {
-  // Las pestañas se recuperan de localStorage por conexión para que recargar no
-  // pierda el trabajo (ver `_sql-tabs-storage`).
-  const [initialTabs] = useState(() => loadTabs(projectId));
-  const [tabs, setTabs] = useState(initialTabs.tabs);
-  const [activeTabId, setActiveTabId] = useState(initialTabs.activeId);
-  // El router reutiliza este componente al pasar de una conexión a otra: al
-  // cambiar `projectId` se cargan las pestañas de la nueva en el mismo render.
-  const [tabsConnectionId, setTabsConnectionId] = useState(projectId);
-  if (tabsConnectionId !== projectId) {
-    const restored = loadTabs(projectId);
-    setTabsConnectionId(projectId);
-    setTabs(restored.tabs);
-    setActiveTabId(restored.activeId);
-  }
-  const [renamingTabId, setRenamingTabId] = useState(null);
-  const [tabResults, setTabResults] = useState({});
-  const [tabErrors, setTabErrors] = useState({});
-  const [tabInspectors, setTabInspectors] = useState({});
-  const [loading, setLoading] = useState(false);
+  const {
+    tabs,
+    activeTabId,
+    setActiveTabId,
+    activeTab,
+    activeSql,
+    setSql,
+    openTab,
+    openDesigner,
+    updateTab,
+    addTab,
+    closeTab,
+    renameTab,
+    renameTableTabs,
+    markSaved,
+    openSaved,
+  } = useSqlTabs(projectId);
   const [expanded, setExpanded] = useState(false);
   // Altura del editor: se arrastra con el separador y se recuerda entre sesiones
   const editorSize = useResizable({ key: "editor", initial: 200, min: 80, max: 900, axis: "y" });
-  // Sentencias destructivas pendientes de confirmar en una conexión de producción
-  const [confirmRun, setConfirmRun] = useState(null);
-  const runSpinner = useSpinner(loading);
   // Cambia tras cada ejecución o guardado para que el panel inferior recargue.
   const [historyVersion, setHistoryVersion] = useState(0);
+  const bumpHistory = useCallback(() => setHistoryVersion((v) => v + 1), []);
   const [saving, setSaving] = useState(false);
   const readOnly = project?.read_only ?? false;
+  const production = project?.environment === "production";
   const accent = project ? avatarColor(project.id, project.color) : null;
+  const runner = useQueryRunner({
+    projectId,
+    project,
+    activeSql,
+    activeTabId,
+    onSettled: bumpHistory,
+  });
+  const { runRef } = runner;
 
   useEffect(() => {
     if (!newTabReq) return;
-    const id = newTabId();
-    setTabs((ts) => [
-      ...ts,
-      {
-        id,
-        label: newTabReq.label,
-        sql: newTabReq.sql,
-        schema: newTabReq.schema,
-        tableName: newTabReq.tableName,
-        savedId: newTabReq.savedId,
-      },
-    ]);
-    setActiveTabId(id);
+    if (newTabReq.designer) {
+      openDesigner(newTabReq.designer, newTabReq.label);
+      return;
+    }
+    const id = openTab({
+      label: newTabReq.label,
+      sql: newTabReq.sql,
+      schema: newTabReq.schema,
+      tableName: newTabReq.tableName,
+      savedId: newTabReq.savedId,
+    });
     if (newTabReq.autoRun) {
-      setTimeout(() => runQueryRef.current?.(newTabReq.sql, id), 0);
+      setTimeout(() => runRef.current?.(newTabReq.sql, id), 0);
     }
   }, [newTabReq?.key]); // eslint-disable-line react-hooks/exhaustive-deps -- solo una pestaña por petición
-
-  useEffect(() => {
-    if (tabsConnectionId === projectId) saveTabs(projectId, tabs, activeTabId);
-  }, [projectId, tabsConnectionId, tabs, activeTabId]);
-
-  const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
-  const activeSql = activeTab?.sql ?? "";
-
-  const setSql = useCallback(
-    (sql) => {
-      setTabs((ts) => ts.map((t) => (t.id === activeTabId ? { ...t, sql } : t)));
-    },
-    [activeTabId],
-  );
-
-  const addTab = () => {
-    const id = newTabId();
-    const label = `Query ${tabs.length + 1}`;
-    setTabs((ts) => [...ts, { id, label, sql: "" }]);
-    setActiveTabId(id);
-  };
-
-  const closeTab = (id, e) => {
-    e.stopPropagation();
-    setTabs((ts) => {
-      const next = ts.filter((t) => t.id !== id);
-      if (next.length === 0) {
-        const newId = newTabId();
-        setActiveTabId(newId);
-        return [{ id: newId, label: "Query 1", sql: "" }];
-      }
-      if (id === activeTabId) {
-        const idx = ts.findIndex((t) => t.id === id);
-        setActiveTabId(next[Math.max(0, idx - 1)].id);
-      }
-      return next;
-    });
-  };
-
-  const loadingRef = useRef(false);
-  const runningRef = useRef(null);
-
-  const runQueryRef = useRef(undefined);
-
-  const runQuery = useCallback(
-    async (overrideSql, overrideTabId) => {
-      const q = (overrideSql ?? activeSql).trim();
-      const tid = overrideTabId ?? activeTabId;
-      if (!q || loadingRef.current) return;
-      loadingRef.current = true;
-      setLoading(true);
-      setTabErrors((er) => ({ ...er, [tid]: "" }));
-      const start = Date.now();
-      const running = { queryId: newQueryId(), abort: new AbortController() };
-      runningRef.current = running;
-      try {
-        const r = await apiRunQuery(projectId, q, running.queryId, running.abort.signal);
-        setTabResults((rs) => ({ ...rs, [tid]: r }));
-        const duration = r.duration_ms ?? Date.now() - start;
-        setTabInspectors((ins) => ({
-          ...ins,
-          [tid]: {
-            database: project?.database ?? "",
-            duration,
-            rows: r.affected !== undefined ? r.affected : r.rows.length,
-            total: r.total,
-            tables: parseTablesFromSQL(q),
-            columns: r.columns,
-          },
-        }));
-      } catch (e) {
-        const msg =
-          e instanceof DOMException && e.name === "AbortError"
-            ? "Query cancelled."
-            : queryErrorMessage(
-                e instanceof Error ? e.message : "Query failed",
-                project?.query_timeout ?? 0,
-              );
-        setTabErrors((er) => ({ ...er, [tid]: msg }));
-        setTabResults((rs) => ({ ...rs, [tid]: null }));
-        setTabInspectors((ins) => ({ ...ins, [tid]: null }));
-      } finally {
-        runningRef.current = null;
-        loadingRef.current = false;
-        setLoading(false);
-        setHistoryVersion((v) => v + 1);
-      }
-    },
-    [activeSql, activeTabId, projectId, project],
-  );
-
-  // En producción, UPDATE o DELETE sin WHERE, TRUNCATE y DROP piden confirmación
-  const requestRun = useCallback(
-    (overrideSql, overrideTabId) => {
-      const q = (overrideSql ?? activeSql).trim();
-      if (project?.environment === "production" && !readOnly) {
-        const statements = destructiveStatements(q);
-        if (statements.length > 0) {
-          setConfirmRun({ sql: q, tabId: overrideTabId ?? activeTabId, statements });
-          return;
-        }
-      }
-      return runQuery(overrideSql, overrideTabId);
-    },
-    [activeSql, activeTabId, project, readOnly, runQuery],
-  );
-
-  runQueryRef.current = requestRun;
-
-  // Pide a Postgres que cancele; si no contesta a tiempo se corta la petición,
-  // y el backend cancela igualmente al ver la conexión cerrada.
-  const cancelQuery = () => {
-    const running = runningRef.current;
-    if (!running) return;
-    apiCancelQuery(projectId, running.queryId).catch(() => running.abort.abort());
-    setTimeout(() => {
-      if (runningRef.current === running) running.abort.abort();
-    }, CANCEL_ABORT_MS);
-  };
 
   // Guarda la pestaña activa con su nombre; si ya venía de una guardada, la actualiza.
   const saveActiveTab = async () => {
@@ -248,28 +122,14 @@ export const SqlEditor = ({
         await apiUpdateSavedQuery(projectId, tab.savedId, name, tab.sql);
       } else {
         const r = await apiCreateSavedQuery(projectId, name, tab.sql);
-        setTabs((ts) => ts.map((t) => (t.id === tab.id ? { ...t, savedId: r.id } : t)));
+        markSaved(tab.id, r.id);
       }
-      setHistoryVersion((v) => v + 1);
+      bumpHistory();
     } catch (e) {
-      setTabErrors((er) => ({
-        ...er,
-        [tab.id]: e instanceof Error ? e.message : "Failed to save query",
-      }));
+      runner.setTabError(tab.id, e instanceof Error ? e.message : "Failed to save query");
     } finally {
       setSaving(false);
     }
-  };
-
-  const openSaved = (q) => {
-    const existing = tabs.find((t) => t.savedId === q.id);
-    if (existing) {
-      setActiveTabId(existing.id);
-      return;
-    }
-    const id = newTabId();
-    setTabs((ts) => [...ts, { id, label: q.name, sql: q.sql, savedId: q.id }]);
-    setActiveTabId(id);
   };
 
   // Memorizadas: si cambian en cada render, CodeMirror se reconfigura entero.
@@ -285,26 +145,55 @@ export const SqlEditor = ({
         {
           key: "Ctrl-Enter",
           run: () => {
-            void runQueryRef.current?.();
+            void runRef.current?.();
             return true;
           },
         },
         {
           key: "Mod-Enter",
           run: () => {
-            void runQueryRef.current?.();
+            void runRef.current?.();
             return true;
           },
         },
       ]),
     ],
-    [structure],
+    [structure, runRef],
   );
 
+  const designerTab = activeTab?.kind === "designer" ? activeTab : null;
+
+  // Cerrar un diseñador con cambios sin guardar pide confirmación antes
+  const [closingTabId, setClosingTabId] = useState(null);
+  const closingTab = tabs.find((t) => t.id === closingTabId);
+  const requestCloseTab = (id) => {
+    const tab = tabs.find((t) => t.id === id);
+    if (tab?.kind === "designer" && hasUnsavedChanges(tab.designer)) setClosingTabId(id);
+    else closeTab(id);
+  };
+  const closingName = closingTab
+    ? closingTab.designer?.name?.trim() || closingTab.designer?.original?.name || "the new table"
+    : null;
+
+  // El rótulo "<tabla> · edit" o "· structure" se fija al abrir el diseñador;
+  // se pinta según el modo actual por si la conexión cambió de solo lectura.
+  // Mientras no llega la conexión se deja el guardado.
+  const tabsForBar = project
+    ? tabs.map((t) =>
+        t.kind === "designer" && t.designer?.mode === "edit"
+          ? {
+              ...t,
+              label: t.label.replace(/ · (edit|structure)$/, readOnly ? " · structure" : " · edit"),
+            }
+          : t,
+      )
+    : tabs;
+
+  // SQL del diseñador o del modal de schema abierto como consulta normal
+  const openSqlInEditor = (sql) => openTab({ label: "DDL.sql", sql });
+
   const editorH = expanded ? Math.max(editorSize.size, EDITOR_HEIGHT_EXPANDED) : editorSize.size;
-  const activeResult = tabResults[activeTabId] ?? null;
-  const activeError = tabErrors[activeTabId] ?? "";
-  const activeInspector = tabInspectors[activeTabId] ?? null;
+  const { loading, result: activeResult, error: activeError, inspector: activeInspector } = runner;
 
   useSetHistoryBar(
     <QueryHistoryPanel
@@ -352,261 +241,166 @@ export const SqlEditor = ({
     [tabs, activeTabId, activeError, loading, readOnly],
   );
 
-  const tabsBar = (
-    <div className="vsc-tabs">
-      {tabs.map((tab) => {
-        const isActive = tab.id === activeTabId;
-        const isRenaming = renamingTabId === tab.id;
-        const isDirty = !!tab.sql && !tab.tableName;
-        return (
-          <div
-            key={tab.id}
-            onClick={() => setActiveTabId(tab.id)}
-            onAuxClick={(e) => {
-              if (e.button === 1) closeTab(tab.id, e);
-            }}
-            className={`vsc-tab${isActive ? " active" : ""}`}
-          >
-            <span className="ico">
-              <FileCode2 size={14} />
-            </span>
-            {isRenaming ? (
-              <input
-                autoFocus
-                defaultValue={tab.label}
-                onBlur={(e) => {
-                  const v = e.target.value.trim();
-                  if (v) setTabs((ts) => ts.map((t) => (t.id === tab.id ? { ...t, label: v } : t)));
-                  setRenamingTabId(null);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") e.target.blur();
-                  if (e.key === "Escape") setRenamingTabId(null);
-                }}
-                onClick={(e) => e.stopPropagation()}
-                style={{
-                  width: 100,
-                  fontSize: 13,
-                  background: "var(--vsc-bg-input)",
-                  border: "1px solid var(--acc-blue)",
-                  borderRadius: 4,
-                  padding: "1px 4px",
-                  color: "var(--vsc-fg-strong)",
-                  outline: "none",
-                  fontFamily: "var(--font-family)",
-                }}
-              />
-            ) : (
-              <span
-                onDoubleClick={(e) => {
-                  e.stopPropagation();
-                  setActiveTabId(tab.id);
-                  setRenamingTabId(tab.id);
-                }}
-              >
-                {tab.label.replace(/\.sql$/i, "")}
-              </span>
-            )}
-            {!isRenaming &&
-              (isDirty ? (
-                <span className="dirty" />
-              ) : (
-                <span className="x" onClick={(e) => closeTab(tab.id, e)}>
-                  <X size={12} />
-                </span>
-              ))}
-          </div>
-        );
-      })}
-      <Button variant={7} iconOnly onClick={addTab} title="New tab">
-        <Plus size={15} />
-      </Button>
-      <div style={{ flex: 1 }} />
-      <Button
-        variant={7}
-        iconOnly
-        onClick={saveActiveTab}
-        disabled={!activeSql.trim() || saving}
-        title={activeTab?.savedId ? "Update saved query" : "Save query (uses the tab name)"}
-      >
-        <Save size={14} />
-      </Button>
-      <Button
-        variant={7}
-        iconOnly
-        onClick={() => setExpanded((e) => !e)}
-        title={expanded ? "Collapse editor" : "Expand editor"}
-      >
-        {expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-      </Button>
-      {loading ? (
-        <Button
-          variant={7}
-          onClick={cancelQuery}
-          title="Cancel the running query"
-          style={{ margin: "0 4px", color: "var(--om-fg-bright)" }}
-        >
-          <span
-            style={{
-              fontFamily: "var(--font-mono)",
-              fontSize: 12,
-              lineHeight: 1,
-              color: "var(--om-green)",
-            }}
-          >
-            {runSpinner}
-          </span>
-          <Square size={11} fill="var(--om-red)" color="var(--om-red)" />
-          Stop
-        </Button>
-      ) : (
-        <Button
-          variant={7}
-          onClick={() => requestRun()}
-          title="Run (⌘⏎)"
-          style={
-            accent
-              ? { margin: "0 4px", background: accent, color: readableOn(accent) }
-              : { margin: "0 4px", color: "var(--om-fg-bright)" }
-          }
-        >
-          <Play size={13} fill="currentColor" />
-          Run
-        </Button>
-      )}
-    </div>
-  );
-
   return (
     <div style={{ display: "flex", height: "100%", minWidth: 0, gap: 10 }}>
       {/* ── Columna izquierda: pestañas, editor y resultados ── */}
       <div style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0 }}>
         {/* ── Editor ───────────────────────────────────── */}
         <div className="tile" style={{ flexShrink: 0 }}>
-          {tabsBar}
-          <div
-            style={{
-              height: editorH,
-              overflow: "hidden",
-            }}
-          >
-            <CodeMirror
-              key={activeTabId}
-              value={activeSql}
-              onChange={setSql}
-              theme={editorTheme}
-              extensions={extensions}
-              height={`${editorH}px`}
-              basicSetup={{
-                lineNumbers: true,
-                foldGutter: false,
-                highlightActiveLineGutter: false,
-              }}
-              style={{ fontSize: 13, height: "100%" }}
-            />
-          </div>
-        </div>
-
-        <Splitter
-          orientation="horizontal"
-          dragging={editorSize.dragging}
-          handleProps={editorSize.handleProps}
-        />
-
-        {/* ── Resultados ───────────────────────────────── */}
-        <div className="tile" style={{ flex: 1, minHeight: 0 }}>
-          <div
-            style={{
-              flex: 1,
-              display: "flex",
-              flexDirection: "column",
-              minHeight: 0,
-              background: "var(--vsc-bg-panel)",
-            }}
-          >
-            {loading ? (
-              <div style={{ padding: 32, display: "flex", justifyContent: "center" }}>
-                <Spinner />
-              </div>
-            ) : activeError ? (
-              <div style={{ margin: 12 }}>
-                <Alert tone="error">{activeError}</Alert>
-              </div>
-            ) : activeResult ? (
-              <QueryResultView
-                result={activeResult}
-                projectId={projectId}
-                schema={activeTab?.schema}
-                tableName={activeTab?.tableName}
-                readOnly={readOnly}
-                onApplied={() => runQueryRef.current?.(undefined, activeTabId)}
-              />
-            ) : (
-              <div
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  height: "100%",
-                  gap: 8,
-                  color: "var(--vsc-fg-muted)",
-                  fontSize: 13,
-                  padding: 32,
-                }}
-              >
-                <Terminal size={32} style={{ opacity: 0.3 }} />
-                <span>Write a query and press Run</span>
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {showInspector && <QueryInspector data={activeInspector} project={project} tables={tables} />}
-
-      <Modal
-        open={!!confirmRun}
-        onClose={() => setConfirmRun(null)}
-        title={`Run on ${project?.name ?? "this connection"}?`}
-        size="sm"
-        footer={
-          <>
-            <Button variant={2} size="xl" onClick={() => setConfirmRun(null)}>
-              Cancel
-            </Button>
-            <Button
-              variant={6}
-              size="xl"
-              onClick={() => {
-                const { sql, tabId } = confirmRun;
-                setConfirmRun(null);
-                void runQuery(sql, tabId);
+          <SqlTabsBar
+            tabs={tabsForBar}
+            activeTabId={activeTabId}
+            onSelect={setActiveTabId}
+            onClose={requestCloseTab}
+            onRename={renameTab}
+            onAdd={addTab}
+            onSave={saveActiveTab}
+            canSave={!!activeSql.trim() && !saving}
+            saved={!!activeTab?.savedId}
+            expanded={expanded}
+            onToggleExpand={() => setExpanded((e) => !e)}
+            loading={loading}
+            onRun={runner.requestRun}
+            onCancel={runner.cancelQuery}
+            accent={accent}
+            queryActions={!designerTab}
+          />
+          {!designerTab && (
+            <div
+              style={{
+                height: editorH,
+                overflow: "hidden",
               }}
             >
-              Run on production
-            </Button>
+              <CodeMirror
+                key={activeTabId}
+                value={activeSql}
+                onChange={setSql}
+                theme={editorTheme}
+                extensions={extensions}
+                height={`${editorH}px`}
+                basicSetup={{
+                  lineNumbers: true,
+                  foldGutter: false,
+                  highlightActiveLineGutter: false,
+                }}
+                style={{ fontSize: 13, height: "100%" }}
+              />
+            </div>
+          )}
+        </div>
+
+        {designerTab ? (
+          <div className="tile" style={{ flex: 1, minHeight: 0 }}>
+            <TableDesigner
+              key={designerTab.id}
+              projectId={projectId}
+              project={project}
+              tab={designerTab}
+              schemas={schemas}
+              onChange={(designer) => updateTab(designerTab.id, { designer })}
+              onNewSchema={onNewSchema}
+              onCancel={() => requestCloseTab(designerTab.id)}
+              onApplied={(table) => {
+                // Al crear se cierra el diseñador y se abren los datos; al
+                // editar sigue abierto y, si se renombró, esta pestaña y las
+                // de sus datos pasan al nombre nuevo
+                if (table.mode === "edit") {
+                  renameTableTabs(table.schema, table.previousName, table.name);
+                } else {
+                  closeTab(designerTab.id);
+                }
+                onTableSaved?.(table);
+              }}
+              onOpenInEditor={openSqlInEditor}
+            />
+          </div>
+        ) : (
+          <>
+            <Splitter
+              orientation="horizontal"
+              dragging={editorSize.dragging}
+              handleProps={editorSize.handleProps}
+            />
+
+            {/* ── Resultados ───────────────────────────────── */}
+            <div className="tile" style={{ flex: 1, minHeight: 0 }}>
+              <div
+                style={{
+                  flex: 1,
+                  display: "flex",
+                  flexDirection: "column",
+                  minHeight: 0,
+                  background: "var(--vsc-bg-panel)",
+                }}
+              >
+                {loading ? (
+                  <div style={{ padding: 32, display: "flex", justifyContent: "center" }}>
+                    <Spinner />
+                  </div>
+                ) : activeError ? (
+                  <div style={{ margin: 12 }}>
+                    <Alert tone="error">{activeError}</Alert>
+                  </div>
+                ) : activeResult ? (
+                  <QueryResultView
+                    result={activeResult}
+                    projectId={projectId}
+                    schema={activeTab?.schema}
+                    tableName={activeTab?.tableName}
+                    readOnly={readOnly}
+                    production={production}
+                    connectionName={project?.name}
+                    onApplied={() => runRef.current?.(undefined, activeTabId)}
+                    onEditTable={
+                      activeTab?.tableName && onEditTable
+                        ? () => onEditTable({ schema: activeTab.schema, name: activeTab.tableName })
+                        : undefined
+                    }
+                  />
+                ) : (
+                  <div
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      height: "100%",
+                      gap: 8,
+                      color: "var(--vsc-fg-muted)",
+                      fontSize: 13,
+                      padding: 32,
+                    }}
+                  >
+                    <Terminal size={32} style={{ opacity: 0.3 }} />
+                    <span>Write a query and press Run</span>
+                  </div>
+                )}
+              </div>
+            </div>
           </>
-        }
-      >
-        <p style={{ margin: "0 0 10px", color: "var(--om-fg)" }}>
-          This is a production connection and the query changes every row or removes objects:
-        </p>
-        <pre
-          style={{
-            margin: 0,
-            padding: 10,
-            borderRadius: 8,
-            background: "var(--om-bg)",
-            color: "var(--om-fg-bright)",
-            fontFamily: "var(--font-mono)",
-            fontSize: 12,
-            whiteSpace: "pre-wrap",
-          }}
-        >
-          {confirmRun?.statements.join(";\n")}
-        </pre>
-      </Modal>
+        )}
+      </div>
+
+      {showInspector && !designerTab && (
+        <QueryInspector data={activeInspector} project={project} tables={tables} />
+      )}
+
+      <DiscardChangesModal
+        tableName={closingName}
+        onCancel={() => setClosingTabId(null)}
+        onDiscard={() => {
+          closeTab(closingTabId);
+          setClosingTabId(null);
+        }}
+      />
+
+      <ProductionConfirmModal
+        statements={runner.confirm?.statements}
+        connectionName={project?.name}
+        onCancel={runner.cancelConfirm}
+        onConfirm={runner.confirmRun}
+      />
     </div>
   );
 };

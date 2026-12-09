@@ -24,6 +24,7 @@ use crate::database::{
     list_saved_queries, create_saved_query, update_saved_query, delete_saved_query,
     list_schemas, export_dump, import_dump,
     list_tunnels, create_tunnel, update_tunnel, delete_tunnel, test_tunnel,
+    get_table_definition, list_link_targets, ddl_preview, ddl_check, ddl_apply,
 };
 
 /// `port` es el puerto real del listener: con él se construye el CORS, así
@@ -86,6 +87,12 @@ pub fn create_router(cfg: &ServerConfig, port: u16) -> Result<Router, String> {
         .route("/api/projects/{id}/routines",  get(list_routines))
         .route("/api/projects/{id}/tables/{table}",        get(get_table_data))
         .route("/api/projects/{id}/tables/{table}/schema", get(get_table_schema))
+        // Diseñador de tablas: el navegador manda operaciones, nunca SQL
+        .route("/api/projects/{id}/tables/{table}/definition", get(get_table_definition))
+        .route("/api/projects/{id}/ddl/tables",            get(list_link_targets))
+        .route("/api/projects/{id}/ddl/preview",           post(ddl_preview))
+        .route("/api/projects/{id}/ddl/check",             post(ddl_check))
+        .route("/api/projects/{id}/ddl/apply",             post(ddl_apply))
         .route("/api/projects/{id}/query",                 post(run_query))
         .route("/api/projects/{id}/query/explain",         post(explain_query))
         .route("/api/projects/{id}/query/cancel",          post(cancel_query))

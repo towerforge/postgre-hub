@@ -14,6 +14,8 @@ use crate::auth::AuthState;
 // ── SSH helpers ───────────────────────────────────────────────────────────────
 
 use crate::database::tunnels::{materialize_key, ssh_command, Askpass, NULL_DEVICE};
+use crate::database::quote_ident;
+use super::pg_error::{pg_err, pg_error_json, pg_error_response};
 
 fn free_local_port() -> Result<u16, String> {
     std::net::TcpListener::bind("127.0.0.1:0")
@@ -303,20 +305,6 @@ fn build_tls(
     Ok(tokio_postgres_rustls::MakeRustlsConnect::new(config))
 }
 
-// tokio_postgres::Error::to_string() only yields a generic line like
-// "error connecting to server"; the real cause (e.g. "password authentication
-// failed") lives in the source chain.
-fn pg_err(e: tokio_postgres::Error) -> String {
-    let mut msg = e.to_string();
-    let mut src: &dyn std::error::Error = &e;
-    while let Some(cause) = src.source() {
-        msg.push_str(": ");
-        msg.push_str(&cause.to_string());
-        src = cause;
-    }
-    msg
-}
-
 /// Error de una consulta: el mensaje de Postgres con detalle y pista. El
 /// Display de tokio_postgres::Error solo dice "db error".
 fn query_err(e: tokio_postgres::Error) -> String {
@@ -337,6 +325,9 @@ fn query_err(e: tokio_postgres::Error) -> String {
 pub struct PgSession {
     pub client:        tokio_postgres::Client,
     pub query_timeout: i64,
+    /// La conexión guardada está marcada como solo lectura (la sesión ya lleva
+    /// default_transaction_read_only); el diseñador de tablas responde 403 con ella
+    pub read_only:     bool,
 }
 
 pub async fn connect(auth: &AuthState, project_id: &str) -> Result<tokio_postgres::Client, String> {
@@ -454,7 +445,7 @@ pub async fn connect_session(auth: &AuthState, project_id: &str) -> Result<PgSes
             .map_err(pg_err)?;
     }
 
-    Ok(PgSession { client, query_timeout })
+    Ok(PgSession { client, query_timeout, read_only })
 }
 
 async fn dial(
@@ -497,14 +488,6 @@ async fn dial(
     Ok(client)
 }
 
-// ── Sanitise identifier (prevent SQL injection via table/schema names) ─────────
-
-fn sanitize_ident(s: &str) -> String {
-    s.chars()
-        .filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
-        .collect()
-}
-
 // ── Handlers ─────────────────────────────────────────────────────────────────
 
 pub async fn test_connection(
@@ -517,7 +500,11 @@ pub async fn test_connection(
                 let version: String = row.get(0);
                 (StatusCode::OK, Json(json!({ "ok": true, "version": version })))
             }
-            Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))),
+            Err(e) => {
+                let mut body = pg_error_json(&e);
+                body["ok"] = json!(false);
+                (StatusCode::BAD_REQUEST, Json(body))
+            }
         },
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))),
     }
@@ -562,7 +549,7 @@ pub async fn list_tables(
             })).collect();
             (StatusCode::OK, Json(json!({ "tables": tables })))
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        Err(e) => pg_error_response(&e),
     }
 }
 
@@ -586,17 +573,17 @@ pub async fn get_table_data(
     let limit       = q.limit.unwrap_or(100).clamp(1, 1000);
     let offset      = q.offset.unwrap_or(0).max(0);
     let schema      = q.schema.as_deref().unwrap_or("public");
-    let safe_table  = sanitize_ident(&table);
-    let safe_schema = sanitize_ident(schema);
+    // Se citan, no se filtran: filtrar caracteres convertía "Order Items" en OrderItems
+    let qualified   = format!("{}.{}", quote_ident(schema), quote_ident(&table));
 
-    let count_sql = format!(r#"SELECT COUNT(*) FROM "{safe_schema}"."{safe_table}""#);
+    let count_sql = format!("SELECT COUNT(*) FROM {qualified}");
     let total: i64 = match client.query_one(&count_sql, &[]).await {
         Ok(row) => row.get(0),
-        Err(e)  => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        Err(e)  => return pg_error_response(&e),
     };
 
     let sql = format!(
-        r#"SELECT row_to_json(t)::text FROM (SELECT * FROM "{safe_schema}"."{safe_table}" LIMIT {limit} OFFSET {offset}) t"#
+        "SELECT row_to_json(t)::text FROM (SELECT * FROM {qualified} LIMIT {limit} OFFSET {offset}) t"
     );
 
     match client.query(&sql, &[]).await {
@@ -607,7 +594,7 @@ pub async fn get_table_data(
             }).collect();
             (StatusCode::OK, Json(json!({ "data": data, "total": total, "limit": limit, "offset": offset })))
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        Err(e) => pg_error_response(&e),
     }
 }
 
@@ -642,7 +629,7 @@ pub async fn get_table_schema(
             })).collect();
             (StatusCode::OK, Json(json!({ "columns": columns })))
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        Err(e) => pg_error_response(&e),
     }
 }
 
@@ -655,6 +642,8 @@ pub async fn list_types(
         Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))),
     };
 
+    // Toda tabla, vista o secuencia tiene un tipo fila con typtype = 'c'; solo los creados con
+    // CREATE TYPE ... AS (...) apuntan a un pg_class con relkind = 'c' (mismo criterio que dump.rs)
     match client
         .query(
             "SELECT n.nspname, t.typname, t.typtype::text, \
@@ -663,6 +652,8 @@ pub async fn list_types(
              JOIN pg_namespace n ON n.oid = t.typnamespace \
              LEFT JOIN pg_enum e ON e.enumtypid = t.oid \
              WHERE t.typtype IN ('e', 'd', 'c') \
+               AND (t.typtype <> 'c' OR EXISTS ( \
+                    SELECT 1 FROM pg_class c WHERE c.oid = t.typrelid AND c.relkind = 'c')) \
                AND n.nspname NOT IN ('pg_catalog', 'information_schema') \
                AND t.typname NOT LIKE '\\_%' \
              GROUP BY n.nspname, t.typname, t.typtype \
@@ -687,7 +678,7 @@ pub async fn list_types(
             }).collect();
             (StatusCode::OK, Json(json!({ "types": types })))
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        Err(e) => pg_error_response(&e),
     }
 }
 
@@ -721,17 +712,43 @@ async fn cancel_backend(auth: &AuthState, project_id: &str, pid: i32) -> Result<
 /// Registra la consulta mientras se ejecuta. Si la petición se abandona (el
 /// cliente cierra la conexión) el guard se suelta antes de terminar y cancela
 /// la consulta en Postgres para que no siga corriendo huérfana.
-struct RunningGuard {
+pub(crate) struct RunningGuard {
     auth:       AuthState,
-    query_id:   String,
+    /// Solo con id del cliente se puede cancelar desde /query/cancel; sin él
+    /// sigue cancelando si la petición se abandona
+    query_id:   Option<String>,
     project_id: String,
     pid:        i32,
     finished:   bool,
 }
 
+impl RunningGuard {
+    pub(crate) async fn start(
+        auth:       &AuthState,
+        project_id: &str,
+        client:     &tokio_postgres::Client,
+        query_id:   Option<String>,
+    ) -> Result<Self, String> {
+        let pid: i32 = client
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await
+            .map_err(pg_err)?
+            .get(0);
+        if let Some(qid) = &query_id {
+            auth.running_queries.lock().unwrap().insert(qid.clone(), (project_id.to_string(), pid));
+        }
+        Ok(RunningGuard { auth: auth.clone(), query_id, project_id: project_id.to_string(), pid, finished: false })
+    }
+
+    /// La consulta terminó (bien o mal): al soltarse ya no hay que cancelar nada
+    pub(crate) fn finish(&mut self) { self.finished = true; }
+}
+
 impl Drop for RunningGuard {
     fn drop(&mut self) {
-        self.auth.running_queries.lock().unwrap().remove(&self.query_id);
+        if let Some(qid) = &self.query_id {
+            self.auth.running_queries.lock().unwrap().remove(qid);
+        }
         if !self.finished {
             let (auth, project_id, pid) = (self.auth.clone(), self.project_id.clone(), self.pid);
             tokio::spawn(async move { let _ = cancel_backend(&auth, &project_id, pid).await; });
@@ -785,18 +802,8 @@ async fn execute_query(
     apply_timeout(client, session.query_timeout).await?;
 
     let mut guard = match query_id {
-        Some(qid) => {
-            let pid: i32 = client
-                .query_one("SELECT pg_backend_pid()", &[])
-                .await
-                .map_err(pg_err)?
-                .get(0);
-            auth.running_queries.lock().unwrap().insert(qid.clone(), (project_id.to_string(), pid));
-            Some(RunningGuard {
-                auth: auth.clone(), query_id: qid, project_id: project_id.to_string(), pid, finished: false,
-            })
-        }
-        None => None,
+        Some(qid) => Some(RunningGuard::start(auth, project_id, client, Some(qid)).await?),
+        None      => None,
     };
 
     let upper = sql.trim_start().to_uppercase();
@@ -853,7 +860,7 @@ async fn execute_query(
         })
     };
 
-    if let Some(g) = guard.as_mut() { g.finished = true; }
+    if let Some(g) = guard.as_mut() { g.finish(); }
     result.map_err(query_err)
 }
 
@@ -911,7 +918,7 @@ pub async fn list_sequences(
             })).collect();
             (StatusCode::OK, Json(json!({ "sequences": seqs })))
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        Err(e) => pg_error_response(&e),
     }
 }
 
@@ -945,7 +952,7 @@ pub async fn list_routines(
             })).collect();
             (StatusCode::OK, Json(json!({ "routines": routines })))
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        Err(e) => pg_error_response(&e),
     }
 }
 
@@ -992,7 +999,7 @@ pub async fn get_sessions(
                 .collect();
             (StatusCode::OK, Json(json!({ "sessions": sessions })))
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        Err(e) => pg_error_response(&e),
     }
 }
 
@@ -1052,10 +1059,6 @@ pub struct BuildChangesRequest {
     pub deletes: Vec<DeleteRow>,
 }
 
-fn q_ident(s: &str) -> String {
-    format!("\"{}\"", s.replace('"', "\"\""))
-}
-
 fn is_numeric_type(t: &str) -> bool {
     matches!(t,
         "int2" | "int4" | "int8" | "float4" | "float8" |
@@ -1091,8 +1094,8 @@ fn pk_where_clause(pk_cols: &[String], where_cells: &[WhereCell]) -> Result<Vec<
         let c = where_cells.iter().find(|w| &w.name == pk)
             .ok_or_else(|| format!("Missing value for primary-key column \"{}\" in row", pk))?;
         Ok(match &c.value {
-            None    => format!("{} IS NULL", q_ident(&c.name)),
-            Some(v) => format!("{} = {}", q_ident(&c.name), q_lit(v, &c.r#type)),
+            None    => format!("{} IS NULL", quote_ident(&c.name)),
+            Some(v) => format!("{} = {}", quote_ident(&c.name), q_lit(v, &c.r#type)),
         })
     }).collect()
 }
@@ -1128,7 +1131,7 @@ pub async fn build_changes(
         .await
     {
         Ok(rows) => rows.iter().map(|r| r.get::<_, String>(0)).collect(),
-        Err(e)   => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        Err(e)   => return pg_error_response(&e),
     };
 
     if pk_cols.is_empty() {
@@ -1137,7 +1140,7 @@ pub async fn build_changes(
         })));
     }
 
-    let qualified = format!("{}.{}", q_ident(&body.schema), q_ident(&body.table));
+    let qualified = format!("{}.{}", quote_ident(&body.schema), quote_ident(&body.table));
     let mut stmts: Vec<String> = Vec::with_capacity(
         body.inserts.len() + body.updates.len() + body.deletes.len(),
     );
@@ -1147,7 +1150,7 @@ pub async fn build_changes(
             stmts.push(format!("INSERT INTO {} DEFAULT VALUES;", qualified));
             continue;
         }
-        let col_idents: Vec<String> = row.values.iter().map(|c| q_ident(&c.name)).collect();
+        let col_idents: Vec<String> = row.values.iter().map(|c| quote_ident(&c.name)).collect();
         let val_lits:   Vec<String> = row.values.iter().map(|c| {
             if c.raw.eq_ignore_ascii_case("null") {
                 "NULL".to_string()
@@ -1174,7 +1177,7 @@ pub async fn build_changes(
             } else {
                 q_lit(&c.raw, &c.r#type)
             };
-            format!("{} = {}", q_ident(&c.name), val)
+            format!("{} = {}", quote_ident(&c.name), val)
         }).collect();
 
         let where_clause = match pk_where_clause(&pk_cols, &row.r#where) {
