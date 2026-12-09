@@ -60,7 +60,14 @@ impl ServerConfig {
 /// Instala `ring` como proveedor de rustls. Idempotente: si otro componente
 /// del proceso (Tauri, reqwest...) ya instaló uno, se respeta y no hay panic.
 pub fn install_crypto_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // rustls 0.23.48 marca `ring::default_provider` como obsoleto porque ring no
+    // ofrece intercambio de claves post-cuántico, pero no da otro constructor
+    // para ring (el propio rustls lo llama con `allow(deprecated)`). La
+    // alternativa, aws-lc-rs, exige cmake/nasm y complica la compilación
+    // cruzada a Windows MinGW y el escritorio, así que seguimos con ring.
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    let _ = provider.install_default();
 }
 
 /// Sirve la API y la SPA sobre `listener` hasta que `shutdown` se complete.
